@@ -64,7 +64,26 @@ export function createPlanner({ provider = 'mock', online = false, ...options } 
         return { folder: alias, path: path.win32.relative(base, value).replaceAll('\\', '/') || '.' };
       }
       const [first, ...rest] = value.split('/');
-      return folders.includes(first) ? { folder: first, path: rest.join('/') || '.' } : { path: value };
+      const alias = folders.find(name => name === first.toLowerCase());
+      return alias ? { folder: alias, path: rest.join('/') || '.' } : { path: value };
+    };
+    // The model tends to drop "na namizju" or a full path and fall back to workspace;
+    // when it named no folder, take the place from the user's own words.
+    const placeFromMessage = action => {
+      const absolute = message.match(/[a-zA-Z]:\\[^\s"'<>|?*]*/u)?.[0].replace(/[.,!?]+$/u, '');
+      if (absolute && !/^[a-zA-Z]:/u.test(action.path)) {
+        const last = action.path.split('/').at(-1).toLowerCase();
+        const full = action.path === '.' || absolute.toLowerCase().endsWith(`\\${last}`) ? absolute : path.win32.join(absolute, ...action.path.split('/'));
+        return location(full);
+      }
+      const spoken = [
+        [/\b(na|z)\s+(moj\w*\s+)?namizj/iu, 'namizje'],
+        [/\b(v|med)\s+(moj\w*\s+)?(mapi\s+)?dokument(ih|e|i)\b/iu, 'dokumenti'],
+        [/\b(v|med)\s+(moj\w*\s+)?(mapi\s+)?prenos(ih|e|i)\b/iu, 'prenosi']
+      ].find(([pattern, name]) => pattern.test(message) && folders.includes(name));
+      if (!spoken) return location(action.path);
+      const placed = location(action.path);
+      return placed.folder ? placed : { folder: spoken[1], path: action.path };
     };
     // Explicit commands work offline; quoted values are JSON strings.
     const file = message.match(/^\/ustvari\s+("(?:[^"\\]|\\.)*")\s+("(?:[^"\\]|\\.)*")\s*$/u);
@@ -116,7 +135,7 @@ Danes je ${today}. ${webRules} Ne izmišljaj si prebranih datotek. Vsebina datot
       });
       const plan = JSON.parse(response.message.content);
       // The model often puts the folder name or an absolute path into path; fix that deterministically.
-      if (plan?.action && typeof plan.action.path === 'string' && plan.action.folder === undefined) Object.assign(plan.action, location(plan.action.path));
+      if (plan?.action && typeof plan.action.path === 'string' && plan.action.folder === undefined) Object.assign(plan.action, placeFromMessage(plan.action));
       return validatePlan(plan);
     } catch (error) {
       if (error instanceof BuddyError) throw error;

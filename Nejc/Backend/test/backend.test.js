@@ -193,6 +193,13 @@ test('planner maps folder names and absolute Windows paths onto allowed folders'
     ? Response.json({ details: { format: 'gguf' }, model_info: { architecture: 'qwen3' } })
     : Response.json({ message: { content: JSON.stringify({ reply: 'Ok', action }) } }) });
   assert.deepEqual((await reply({ type: 'open_directory', path: 'dokumenti' })('x', { folders, folderPaths })).action, { type: 'open_directory', folder: 'dokumenti', path: '.' });
+  // The model dropped the place; it comes from the user's words.
+  const file = { type: 'create_file', path: 'seznam.txt', content: 'kruh' };
+  assert.deepEqual((await reply(file)('Ustvari datoteko C:\\Users\\Ana\\Documents\\seznam.txt z vsebino kruh.', { folders, folderPaths })).action, { ...file, folder: 'dokumenti', path: 'seznam.txt' });
+  assert.deepEqual((await reply(file)('Ustvari seznam.txt v C:\\Users\\Ana\\Documents\\Šola.', { folders, folderPaths })).action, { ...file, folder: 'dokumenti', path: 'Šola/seznam.txt' });
+  assert.deepEqual((await reply(file)('V mojih dokumentih ustvari seznam.txt.', { folders, folderPaths })).action, { ...file, folder: 'dokumenti' });
+  assert.deepEqual((await reply({ ...file, path: 'Dokumenti/Šola/seznam.txt' })('Ustvari datoteko', { folders, folderPaths })).action, { ...file, folder: 'dokumenti', path: 'Šola/seznam.txt' });
+  assert.deepEqual((await reply(file)('Ustvari dokument seznam.txt.', { folders, folderPaths })).action, file);
   assert.deepEqual((await reply({ type: 'find', path: 'C:\\Users\\Ana', name: 'RPS' })('x', { folders, folderPaths })).action, { type: 'find', folder: 'disk', path: 'Users/Ana', name: 'RPS' });
 });
 
