@@ -4,17 +4,162 @@ import { mkdtemp, readFile, mkdir, symlink, rm, writeFile } from 'node:fs/promis
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
-import { createBuddyService } from '../src/service.js';
+import { createBuddyService, protectedPaths } from '../src/service.js';
 import { createServer } from '../src/server.js';
 import { validateAction, executeFileAction } from '../src/files.js';
+import { access } from 'node:fs/promises';
 import { createPlanner } from '../src/planner.js';
 import { createLocalOllama } from '../src/ollama.js';
 import { desktopCommand } from '../src/desktop.js';
+import { createOnline } from '../src/online.js';
+import { planSchemaFor } from '../src/planner.js';
+
+function fakeWeb(handler) {
+  const calls = [];
+  return { calls, client: createOnline({ fetchImpl: async (url, options) => { calls.push(String(url)); assert.match(options.headers['User-Agent'], /^HELPY-DesktopBuddy/u); return handler(new URL(url)); } }) };
+}
+
+test('online off: web actions are refused and nothing is sent', async t => {
+  const web = fakeWeb(() => { throw new Error('must not be called'); });
+  const { service } = await fixture(t, { online: false, onlineClient: web.client });
+  await assert.rejects(service.action({ type: 'weather', place: 'Maribor' }), { status: 403 });
+  await assert.rejects(service.action({ type: 'wiki', topic: 'Triglav' }), { status: 403 });
+  assert.equal(web.calls.length, 0);
+  assert.ok(!JSON.stringify(planSchemaFor(false)).includes('weather'));
+  assert.ok(JSON.stringify(planSchemaFor(true)).includes('weather'));
+  assert.equal(service.capabilities().online, false);
+});
+
+test('online on: weather and Wikipedia come only from fixed hosts with bounded answers', async t => {
+  const web = fakeWeb(url => {
+    if (url.hostname === 'geocoding-api.open-meteo.com') return Response.json({ results: [{ name: 'Maribor', country: 'Slovenija', latitude: 46.55, longitude: 15.64 }] });
+    if (url.hostname === 'api.open-meteo.com') return Response.json({ current: { temperature_2m: 4.25, apparent_temperature: 1.1, relative_humidity_2m: 80, wind_speed_10m: 12, weather_code: 3 }, daily: { temperature_2m_max: [7.5], temperature_2m_min: [-1] } });
+    if (url.searchParams.has('titles')) return Response.json({ query: { pages: [{ title: url.searchParams.get('titles'), missing: true }] } });
+    if (url.searchParams.get('gsrsearch') === 'Francet Prešern') return Response.json({ batchcomplete: true });
+    if (url.searchParams.get('gsrsearch') === 'Francet~ Prešern~') return Response.json({ query: { pages: [{ title: 'France Prešeren', extract: 'France Prešeren, slovenski pesnik.', fullurl: 'https://sl.wikipedia.org/wiki/France_Pre%C5%A1eren' }] } });
+    return Response.json({ query: { pages: [{ title: 'Triglav', extract: 'Triglav je najvišja gora v Sloveniji.', fullurl: 'https://sl.wikipedia.org/wiki/Triglav' }] } });
+  });
+  const { service } = await fixture(t, { online: true, onlineClient: web.client, planner: async () => ({ reply: '', action: { type: 'weather', place: 'Maribor' } }) });
+  const chat = await service.chat('Koliko je stopinj v Mariboru?');
+  assert.match(chat.reply, /^Maribor, Slovenija: zdaj 4,3 °C.*oblačno.*od -1 do 7,5 °C/su);
+  const wiki = await service.action({ type: 'wiki', topic: 'Triglavu' });
+  assert.equal(wiki.title, 'Triglav');
+  assert.equal((await service.action({ type: 'wiki', topic: 'Francet Prešern' })).title, 'France Prešeren');
+  assert.ok(web.calls.every(call => /^https:\/\/(geocoding-api\.open-meteo\.com|api\.open-meteo\.com|sl\.wikipedia\.org)\//u.test(call)));
+  // Redirect off the allowed hosts and oversized answers are refused.
+  const redirected = createOnline({ fetchImpl: async () => Object.defineProperty(Response.json({}), 'url', { value: 'https://evil.example/x' }) });
+  await assert.rejects(redirected.wiki('Triglav'), { status: 502 });
+  const huge = createOnline({ fetchImpl: async () => new Response('x'.repeat(600 * 1024)) });
+  await assert.rejects(huge.weather('Maribor'), { status: 502 });
+  await assert.rejects(service.action({ type: 'weather', place: 'Kraj', extra: 1 }), { status: 400 });
+});
+
+test('locked folders reject every action before anything is created, siblings stay usable', async t => {
+  const { dir, service, root } = await fixture(t, { blocked: [] });
+  await mkdir(path.join(root, 'zaklenjeno'));
+  await mkdir(path.join(root, 'zaklenjeno2'));
+  const locked = await createBuddyService({ workspace: root, dataDir: path.join(dir, 'data'), blocked: [path.join(root, 'zaklenjeno')] });
+  await assert.rejects(locked.action({ type: 'create_directory', path: 'zaklenjeno/a/b' }), { status: 403 });
+  await assert.rejects(access(path.join(root, 'zaklenjeno', 'a')), { code: 'ENOENT' });
+  await assert.rejects(locked.action({ type: 'create_file', path: 'ZAKLENJENO/x.txt', content: 'x' }), { status: 403 });
+  await assert.rejects(locked.action({ type: 'list_directory', path: 'zaklenjeno' }), { status: 403 });
+  const sibling = await locked.action({ type: 'create_file', path: 'zaklenjeno2/ok.txt', content: 'ok' });
+  assert.equal(sibling.location.toLowerCase(), path.join(root, 'zaklenjeno2', 'ok.txt').toLowerCase());
+  await assert.rejects(createBuddyService({ workspace: path.join(root, 'zaklenjeno', 'ws'), dataDir: path.join(dir, 'data'), blocked: [path.join(root, 'zaklenjeno')] }), { status: 400 });
+  // find skips locked folders and reports absolute locations.
+  await writeFile(path.join(root, 'zaklenjeno', 'skrivnost-sola.txt'), 'x');
+  await mkdir(path.join(root, 'projekti', 'Šola'), { recursive: true });
+  const found = await locked.action({ type: 'find', path: '.', name: 'šola' });
+  assert.deepEqual(found.matches.map(match => match.location.toLowerCase()), [path.join(root, 'projekti', 'Šola').toLowerCase()]);
+  assert.match((await service.chat('/seznam "."')).reply, /zaklenjeno/u);
+});
+
+test('real system folders are locked on Windows', { skip: process.platform !== 'win32' }, async () => {
+  const blocked = await protectedPaths(path.join(os.tmpdir(), 'buddy-data'));
+  const drive = path.parse(os.homedir()).root;
+  for (const target of ['Windows/System32', 'Program Files', 'ProgramData']) {
+    await assert.rejects(executeFileAction(drive, { type: 'list_directory', path: target }, { blocked }), { status: 403 });
+  }
+  const appData = path.relative(drive, path.join(os.homedir(), 'AppData', 'Roaming')).replaceAll('\\', '/');
+  await assert.rejects(executeFileAction(drive, { type: 'create_file', path: `${appData}/buddy-test.txt`, content: 'x' }, { blocked }), { status: 403 });
+  assert.equal((await executeFileAction(drive, { type: 'list_directory', path: 'Users' }, { blocked })).location.toLowerCase(), path.join(drive, 'Users').toLowerCase());
+  // Auto-run files: home dot-files, PowerShell profiles, Git hooks.
+  const home = path.relative(drive, os.homedir()).replaceAll('\\', '/');
+  for (const target of [`${home}/.bashrc`, `${home}/.config/x.txt`, `${home}/Documents/WindowsPowerShell/profile.ps1`, `${home}/Documents/PowerShell/profile.ps1`, `${home}/projekt/.git/hooks/pre-commit`]) {
+    await assert.rejects(executeFileAction(drive, { type: 'create_file', path: target, content: 'x' }, { blocked }), { status: 403 }, target);
+  }
+  await assert.rejects(access(path.join(os.homedir(), 'buddy-lock-test')), { code: 'ENOENT' });
+  await assert.rejects(executeFileAction(drive, { type: 'create_file', path: `${home}/buddy-lock-test/.git/hooks/x`, content: 'x' }, { blocked }), { status: 403 });
+  await assert.rejects(access(path.join(os.homedir(), 'buddy-lock-test')), { code: 'ENOENT' });
+});
+
+test('organize shows a plan first, moves only after "da", never overwrites, keeps shortcuts', async t => {
+  const { readdir } = await import('node:fs/promises');
+  const { service, root } = await fixture(t, { planner: async message => ({ reply: 'Ok', action: message.startsWith('Pospravi') ? { type: 'organize', path: '.', confirm: true } : null }) });
+  for (const name of ['slika.jpg', 'naloga.pdf', 'pesem.mp3', 'neznano.xyz', 'bliznjica.lnk', 'prenos.crdownload', '.skrito']) await writeFile(path.join(root, name), name);
+  await mkdir(path.join(root, 'Slike'));
+  await writeFile(path.join(root, 'Slike', 'slika.jpg'), 'starejša');
+  const plan = await service.chat('Pospravi delovno mapo');
+  assert.equal(plan.action.status, 'planned');
+  assert.match(plan.reply, /Napiši »da«/u);
+  assert.ok((await readdir(root)).includes('naloga.pdf'), 'plan alone must not move anything');
+  const done = await service.chat('da');
+  assert.equal(done.action.skipped, 1);
+  assert.equal(await readFile(path.join(root, 'Slike', 'slika.jpg'), 'utf8'), 'starejša');
+  assert.equal(await readFile(path.join(root, 'slika.jpg'), 'utf8'), 'slika.jpg');
+  assert.equal(await readFile(path.join(root, 'Dokumenti', 'naloga.pdf'), 'utf8'), 'naloga.pdf');
+  assert.equal(await readFile(path.join(root, 'Glasba', 'pesem.mp3'), 'utf8'), 'pesem.mp3');
+  assert.equal(await readFile(path.join(root, 'Ostalo', 'neznano.xyz'), 'utf8'), 'neznano.xyz');
+  for (const kept of ['bliznjica.lnk', 'prenos.crdownload', '.skrito']) assert.ok((await readdir(root)).includes(kept), kept);
+  // A plan is not carried over past an unrelated message.
+  await writeFile(path.join(root, 'nova.png'), 'x');
+  await service.chat('Pospravi delovno mapo');
+  await service.chat('Kako si?');
+  await service.chat('da');
+  assert.ok((await readdir(root)).includes('nova.png'));
+});
+
+test('organize refuses the drive root and home folder; create_directories validates everything first', async t => {
+  const drive = path.parse(os.homedir()).root;
+  await assert.rejects(executeFileAction(drive, { type: 'organize', path: '.' }), { status: 400 });
+  await assert.rejects(executeFileAction(os.homedir(), { type: 'organize', path: '.' }), { status: 400 });
+  const { service, root } = await fixture(t);
+  const made = await service.action({ type: 'create_directories', path: 'Šola', paths: ['Matematika', 'Fizika/Vaje'] });
+  assert.equal(made.created.length, 2);
+  await access(path.join(root, 'Šola', 'Fizika', 'Vaje'));
+  await assert.rejects(service.action({ type: 'create_directories', path: '.', paths: ['Dobro', '../ven'] }), { status: 400 });
+  await assert.rejects(access(path.join(root, 'Dobro')), { code: 'ENOENT' });
+});
+
+test('lock patterns: dot-files only directly in the folder, names anywhere, no false prefix matches', async () => {
+  const { isInside } = await import('../src/files.js');
+  const rules = ['C:\\Users\\Ana\\.*', '*\\.git', 'C:\\Windows'];
+  assert.ok(isInside('C:\\Users\\Ana\\.bashrc', rules));
+  assert.ok(isInside('C:\\Users\\Ana\\.ssh\\id', rules));
+  assert.ok(isInside('D:\\koda\\app\\.git\\hooks\\x', rules));
+  assert.ok(!isInside('C:\\Users\\Ana', rules));
+  assert.ok(!isInside('C:\\Users\\Ana\\Slike\\.skrito.txt', rules));
+  assert.ok(!isInside('C:\\WindowsApps\\x', rules));
+  assert.ok(!isInside('C:\\koda\\.github\\x', rules));
+});
+
+test('planner maps folder names and absolute Windows paths onto allowed folders', async () => {
+  const folderPaths = { workspace: 'C:\\Buddy\\workspace', disk: 'C:\\', dokumenti: 'C:\\Users\\Ana\\Documents' };
+  const folders = Object.keys(folderPaths);
+  const mock = createPlanner();
+  assert.deepEqual((await mock('Pokaži vsebino mape C:\\Users\\Ana\\Documents\\Šola', { folders, folderPaths })).action, { type: 'list_directory', folder: 'dokumenti', path: 'Šola' });
+  assert.deepEqual((await mock('Kaj je v mapi C:\\Users', { folders, folderPaths })).action, { type: 'list_directory', folder: 'disk', path: 'Users' });
+  const reply = action => createPlanner({ provider: 'ollama', model: 'test', fetchImpl: async url => url.pathname === '/api/show'
+    ? Response.json({ details: { format: 'gguf' }, model_info: { architecture: 'qwen3' } })
+    : Response.json({ message: { content: JSON.stringify({ reply: 'Ok', action }) } }) });
+  assert.deepEqual((await reply({ type: 'open_directory', path: 'dokumenti' })('x', { folders, folderPaths })).action, { type: 'open_directory', folder: 'dokumenti', path: '.' });
+  assert.deepEqual((await reply({ type: 'find', path: 'C:\\Users\\Ana', name: 'RPS' })('x', { folders, folderPaths })).action, { type: 'find', folder: 'disk', path: 'Users/Ana', name: 'RPS' });
+});
 
 async function fixture(t, options = {}) {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'buddy-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  const service = await createBuddyService({ workspace: path.join(dir, 'workspace'), dataDir: path.join(dir, 'data'), ...options });
+  const service = await createBuddyService({ workspace: path.join(dir, 'workspace'), dataDir: path.join(dir, 'data'), blocked: [], ...options });
   return { dir, service, root: path.join(dir, 'workspace') };
 }
 
@@ -78,7 +223,7 @@ test('valid AI plan executes the worker and reports actual completion', async t 
   const { service, root } = await fixture(t, { planner: async () => ({ reply: 'Pripravljam.', action: { type: 'create_file', path: 'ai/pozdrav.txt', content: 'Živjo iz modela' } }) });
   const result = await service.chat('Ustvari pozdrav');
   assert.equal(result.action.status, 'completed');
-  assert.equal(result.reply, 'Ustvarjeno: ai/pozdrav.txt');
+  assert.equal(result.reply.toLowerCase(), `Ustvarjeno: ${path.join(root, 'ai', 'pozdrav.txt')}`.toLowerCase());
   assert.equal(await readFile(path.join(root, 'ai/pozdrav.txt'), 'utf8'), 'Živjo iz modela');
 });
 
@@ -157,7 +302,7 @@ test('read/list commands and named folders operate locally with bounded text res
   const { dir, root } = await fixture(t);
   const documents = path.join(dir, 'documents');
   await mkdir(documents);
-  const service = await createBuddyService({ workspace: root, dataDir: path.join(dir, 'data'), folders: { dokumenti: documents } });
+  const service = await createBuddyService({ workspace: root, dataDir: path.join(dir, 'data'), folders: { dokumenti: documents }, blocked: [] });
   await service.chat('/ustvari "dokumenti/ideja.txt" "Čšž ideja"');
   const read = await service.chat('/preberi "dokumenti/ideja.txt"');
   assert.equal(read.action.content, 'Čšž ideja');

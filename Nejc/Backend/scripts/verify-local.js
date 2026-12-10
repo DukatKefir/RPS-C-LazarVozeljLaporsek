@@ -12,7 +12,7 @@ const dir = await mkdtemp(path.join(os.tmpdir(), 'buddy-local-check-'));
 let server;
 try {
   const service = await createBuddyService({
-    workspace: path.join(dir, 'workspace'), dataDir: path.join(dir, 'data'), provider: 'ollama',
+    workspace: path.join(dir, 'workspace'), dataDir: path.join(dir, 'data'), blocked: [], provider: 'ollama',
     model: process.env.BUDDY_OLLAMA_MODEL || 'qwen3:8b',
     ollamaUrl: process.env.BUDDY_OLLAMA_URL || 'http://127.0.0.1:11434'
   });

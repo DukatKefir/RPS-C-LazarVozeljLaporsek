@@ -17,7 +17,9 @@ try {
     ollamaUrl: process.env.BUDDY_OLLAMA_URL || 'http://127.0.0.1:11434',
     model: process.env.BUDDY_OLLAMA_MODEL || 'qwen3:8b',
     numCtx: Number(process.env.BUDDY_OLLAMA_NUM_CTX || 4096),
-    keepAlive: process.env.BUDDY_OLLAMA_KEEP_ALIVE || '2m'
+    keepAlive: process.env.BUDDY_OLLAMA_KEEP_ALIVE || '2m',
+    // Off unless the user chose the online version in the installer.
+    online: process.env.BUDDY_ONLINE === '1'
   });
   const server = createServer({ service, token });
   server.on('error', error => { console.error(`Backend se ni zagnal: ${error.code ?? error.message}`); process.exitCode = 1; });

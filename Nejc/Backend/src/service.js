@@ -3,10 +3,33 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, realpath, stat } from 'node:fs/promises';
-import { BuddyError, prepareRoot, validateAction, actionTypes } from './files.js';
+import { BuddyError, prepareRoot, validateAction, actionTypes, onlineActionTypes, isInside } from './files.js';
 import { createPlanner, validatePlan } from './planner.js';
+import { createOnline } from './online.js';
 
-export function runWorker(root, action) {
+// Locked for every action: the OS, installed programs, per-user app data
+// (Startup folder, browser profiles), SSH keys and Buddy's own token and log.
+export async function protectedPaths(dataDir, env = process.env) {
+  const drive = `${env.SystemDrive || 'C:'}\\`;
+  const home = env.USERPROFILE;
+  const candidates = [
+    env.SystemRoot, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, env.ProgramData,
+    ...['$Recycle.Bin', 'System Volume Information', 'Recovery', 'Boot', '$WINDOWS.~BT', '$Windows.~WS'].map(name => path.join(drive, name)),
+    home && path.join(home, 'AppData'), home && path.join(home, '.ssh'),
+    dataDir, fileURLToPath(new URL('../.env', import.meta.url))
+  ];
+  const result = [];
+  for (const candidate of candidates.filter(Boolean)) {
+    try { result.push(await realpath(candidate)); } catch { result.push(path.resolve(candidate)); }
+  }
+  // Files that run code automatically: home dot-files (.bashrc, .gitconfig),
+  // PowerShell profiles and Git hooks.
+  if (home) result.push(path.join(path.resolve(home), '.*'));
+  result.push('*\\WindowsPowerShell', '*\\PowerShell', '*\\.git');
+  return result;
+}
+
+export function runWorker(root, action, blocked = []) {
   return new Promise((resolve, reject) => {
     const script = fileURLToPath(new URL('./worker.js', import.meta.url));
     // Windows CMD receives a fixed command only. Paths/content from the request
@@ -34,11 +57,11 @@ export function runWorker(root, action) {
         resolve(parsed.result);
       } catch { reject(new BuddyError('Opravilo se ni pravilno zakljucilo.', 500)); }
     });
-    child.stdin.end(JSON.stringify({ root, action }));
+    child.stdin.end(JSON.stringify({ root, action, blocked }));
   });
 }
 
-export async function createBuddyService({ workspace, dataDir, planner, folders = {}, historyChars, conversationTtlMs = 30 * 60 * 1000, now = Date.now, ...aiOptions }) {
+export async function createBuddyService({ workspace, dataDir, planner, folders = {}, blocked, online = false, onlineClient, historyChars, conversationTtlMs = 30 * 60 * 1000, now = Date.now, ...aiOptions }) {
   const root = await prepareRoot(path.resolve(workspace));
   if (!folders || typeof folders !== 'object' || Array.isArray(folders) || Object.keys(folders).length > 20) throw new BuddyError('Dovoljene mape morajo biti objekt z najvec 20 vnosi.');
   const roots = new Map([['workspace', root]]);
@@ -49,10 +72,16 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
     roots.set(alias, canonical);
   }
   await mkdir(dataDir, { recursive: true });
-  const planMessage = planner ?? createPlanner(aiOptions);
+  const locked = blocked ?? await protectedPaths(path.resolve(dataDir));
+  for (const [alias, directory] of roots) {
+    if (isInside(directory, locked)) throw new BuddyError(`Mapa ${alias} je znotraj zaklenjene sistemske ali zasebne mape.`);
+  }
+  const planMessage = planner ?? createPlanner({ ...aiOptions, online });
+  const web = online ? (onlineClient ?? createOnline()) : null;
   const maxHistoryChars = historyChars ?? planMessage.historyChars ?? 24000;
   // Map order = least recently used first: { turns, at } per conversation.
   const conversations = new Map();
+  const pendingOrganize = new Map();
   function conversationKey(value = 'default') {
     if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/u.test(value)) throw new BuddyError('Neveljaven conversationId (1 do 64 crk, stevilk, _ ali -).');
     return value;
@@ -78,8 +107,26 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
     evict();
   }
   function actionReply(action) {
-    const location = action.folder ? `${action.folder}/${action.path}` : action.path;
+    const location = action.location;
     if (action.type === 'open_app') return `Poslana je zahteva za zagon aplikacije ${action.app === 'notepad' ? 'Beležnica' : 'Kalkulator'}.`;
+    if (action.type === 'weather') {
+      const number = value => typeof value === 'number' ? String(Math.round(value * 10) / 10).replace('.', ',') : '?';
+      return `${action.place}: zdaj ${number(action.temperature)} °C (občutek ${number(action.feelsLike)} °C), ${action.sky}, veter ${number(action.wind)} km/h, vlaga ${number(action.humidity)} %. Danes od ${number(action.min)} do ${number(action.max)} °C.\nVir: Open-Meteo`;
+    }
+    if (action.type === 'wiki') return `${action.title} (Wikipedija):\n${action.extract}\nVir: ${action.url}`;
+    if (action.type === 'find') return action.matches.length
+      ? `Našel sem (iskal v ${location}):\n${action.matches.map(match => `${match.type === 'directory' ? '[mapa]' : '[datoteka]'} ${match.location}`).join('\n')}${action.truncated ? '\nIskanje je bilo omejeno; morda obstaja še več zadetkov.' : ''}`
+      : `V ${location} nisem našel ničesar z imenom »${action.name}«.${action.truncated ? ' Iskanje je bilo omejeno; poskusi iskati v ožji mapi.' : ''}`;
+    if (action.type === 'organize') {
+      const groups = {};
+      for (const move of action.moves) (groups[move.category] ??= []).push(move.name);
+      const lines = Object.entries(groups).map(([category, names]) => `- ${category} (${names.length}): ${names.slice(0, 8).join(', ')}${names.length > 8 ? ', …' : ''}`).join('\n');
+      if (action.status === 'planned') return action.moves.length
+        ? `Načrt pospravljanja ${location} (${action.moves.length} datotek):\n${lines}\nNapiši »da« za premik. Ničesar ne izbrišem in ne prepišem; bližnjice in skrite datoteke ostanejo na mestu.`
+        : `V ${location} ni datotek za pospravljanje.`;
+      return `Pospravil sem ${location}: premaknjenih ${action.moves.length} datotek.\n${lines}${action.skipped ? `\nPreskočenih ${action.skipped} (ime že obstaja ali je datoteka v uporabi).` : ''}`;
+    }
+    if (action.type === 'create_directories') return `Ustvarjene mape v ${location}:\n${action.created.map(created => `- ${created}`).join('\n')}`;
     if (action.type === 'open_directory') return `Poslana je zahteva za odpiranje mape ${location} v Raziskovalcu.`;
     if (action.type === 'read_file') return `Vsebina ${location}:\n${action.content}`;
     if (action.type === 'list_directory') return `V mapi ${location}:\n${action.entries.map(entry => `${entry.type === 'directory' ? '[mapa]' : entry.type === 'link' ? '[povezava]' : '[datoteka]'} ${entry.name}`).join('\n') || '(mapa je prazna)'}${action.truncated ? '\nPrikazanih je prvih 200 vnosov.' : ''}`;
@@ -92,13 +139,19 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
   const audit = record => appendFile(path.join(dataDir, 'audit.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...record }) + '\n', { mode: 0o600 });
   async function execute(rawAction) {
     const action = validateAction(rawAction);
+    const isOnline = onlineActionTypes.includes(action.type);
+    if (isOnline && !web) throw new BuddyError('Spletni dostop je izklopljen. Vklopiš ga z DesktopBuddySetup.exe (Spremeni namestitev).', 403);
     const selectedRoot = roots.get(action.folder ?? 'workspace');
     if (!selectedRoot) throw new BuddyError('Ta mapa ni med dovoljenimi mapami.');
     const id = randomUUID();
     // Fail before mutation if the audit destination is unavailable.
     await audit({ id, type: action.type, status: 'started' });
     let result;
-    try { result = await runWorker(selectedRoot, action); }
+    try {
+      result = isOnline
+        ? { type: action.type, ...(action.type === 'weather' ? await web.weather(action.place) : await web.wiki(action.topic)), status: 'completed' }
+        : await runWorker(selectedRoot, action, locked);
+    }
     catch (error) {
       await audit({ id, type: action.type, status: 'failed' });
       throw error;
@@ -116,12 +169,13 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
   }
   return {
     state,
-    capabilities: () => ({ localOnly: true, folders: [...roots.keys()], actions: actionTypes, apps: ['notepad', 'calculator'], history: 'memory' }),
+    capabilities: () => ({ localOnly: !web, online: Boolean(web), folders: [...roots.keys()], actions: actionTypes, apps: ['notepad', 'calculator'], history: 'memory' }),
     aiStatus: async () => planMessage.status ? planMessage.status() : { ready: false, provider: 'custom', localOnly: true },
     resetChat(conversationId) {
       if (busy) throw new BuddyError('Pocakaj na zakljucek trenutnega opravila.', 409);
       const key = conversationKey(conversationId);
       conversations.delete(key);
+      pendingOrganize.delete(key);
       return { conversationId: key, status: 'cleared' };
     },
     event(event) {
@@ -141,9 +195,23 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
       return exclusive(async () => {
         try {
           evict();
+          // A shown tidy-up plan runs only on an explicit yes as the very next message.
+          const pending = pendingOrganize.get(key);
+          pendingOrganize.delete(key);
+          if (pending && /^(da|ja|potrdi|potrjujem|izvedi|ok)\b/iu.test(message.trim())) {
+            const action = await execute({ ...pending, confirm: true });
+            const reply = actionReply(action);
+            remember(key, message, reply);
+            return { reply, action, conversationId: key };
+          }
           const history = (conversations.get(key)?.turns ?? []).map(turn => ({ ...turn }));
-          const plan = validatePlan(await planMessage(message, { history, folders: [...roots.keys()] }));
+          const plan = validatePlan(await planMessage(message, { history, folders: [...roots.keys()], folderPaths: Object.fromEntries(roots) }));
+          // The model can only ask for a plan; moving needs the user's own confirmation above.
+          if (plan.action?.type === 'organize') delete plan.action.confirm;
           const action = plan.action ? await execute(plan.action) : null;
+          if (action?.type === 'organize' && action.status === 'planned' && action.moves.length) {
+            pendingOrganize.set(key, { type: 'organize', path: action.path, ...(action.folder ? { folder: action.folder } : {}) });
+          }
           const reply = action ? actionReply(action) : plan.reply;
           remember(key, message, reply);
           return { reply, action, conversationId: key };

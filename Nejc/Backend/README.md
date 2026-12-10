@@ -1,10 +1,24 @@
 # Lokalni Desktop Buddy backend
 
-Backend za namiznega prijatelja v slogu Clippyja. Z njim se lahko pogovarjaš o običajnih stvareh, nadaljuješ prejšnji pogovor ter ga prosiš, naj ustvari datoteko, odpre mapo ali zažene Kalkulator. Jezikovni model deluje na tvojem računalniku prek **Ollama**. Ni plačljivih API-jev, ključev ponudnikov ali obvezne prijave.
+Backend za namiznega prijatelja H.E.L.P.Y (Henry Elias LaPapilon jr (younger)) v slogu Clippyja. Z njim se lahko pogovarjaš o običajnih stvareh, nadaljuješ prejšnji pogovor ter ga prosiš, naj ustvari datoteko, odpre mapo ali zažene Kalkulator. Jezikovni model deluje na tvojem računalniku prek **Ollama**. Ni plačljivih API-jev, ključev ponudnikov ali obvezne prijave.
 
 To je Nejčev backend del projekta. Lik, prosojno okno ob opravilni vrstici in animacije implementira frontend ekipa. Za preizkus pogovora je že priložen terminalski odjemalec.
 
-## Zagon na Windows
+## Namestitev in zagon z dvoklikom
+
+- `Nejc\Installer\DesktopBuddySetup.exe` namesti H.E.L.P.Y v `%USERPROFILE%\DesktopBuddy`. V oknu izbereš **spletno različico** (privzeto izklopljeno) in bližnjici. Po potrebi prenese prenosni Node.js 24 (preveri SHA-256 z nodejs.org), namesti Ollama prek `winget`, prenese model `qwen3:8b`, ustvari bližnjici »H.E.L.P.Y« in vnos v **Nastavitve > Aplikacije**.
+- Če je H.E.L.P.Y že nameščen, isti EXE (ali Spremeni/Odstrani v Aplikacijah) ponudi:
+  - **Popravi**: ponovno razširi datoteke, preveri Node.js, Ollamo in model; ohrani `.env` (žeton, mape), `data` in `workspace`.
+  - **Spremeni**: vklopi ali izklopi spletni dostop in bližnjici, brez ponovnega prenosa.
+  - **Odstrani**: izbriše program, bližnjici in vnos v Aplikacijah. Datoteke v `workspace` ostanejo. Model izbriše le, če to obkljukaš; Ollama ostane nameščena, ker jo lahko uporabljajo drugi programi.
+  - Pred popravilom ali odstranitvijo installer sam zapre H.E.L.P.Y.
+- Možnosti brez okna: `--target <mapa>`, `--install|--repair|--modify|--uninstall`, `--online|--offline`, `--no-shortcuts`, `--remove-model`, `--force-node`, `--yes`.
+- `Nejc\Start\Buddy.exe` po potrebi zažene Ollamo in backend (skrito, dnevnik v `Backend\data\backend.log`), nato pokaže lik H.E.L.P.Y nad opravilno vrstico. Klik na lik odpre okno za pogovor, lik lahko premakneš z miško, desni klik ponudi Nov pogovor in Zapri. Slike so v `Nejc\Assets`: `idle.png` (miruje), `thinking.png` (čaka na model) in `talking.png` (odgovarja); manjkajoča slika se nadomesti z `idle.png`. Vse morajo imeti enako velikost platna (2000×2000) in prosojno ozadje. Ob zaprtju lika se ustavi tudi backend.
+- Oba EXE zgradiš z `Nejc\Installer\build.cmd` (uporabi `csc.exe`, ki je del Windows). Ikona `Nejc\Assets\helpy.ico` je narejena iz `idle.png`; ob novi sliki jo ustvari znova.
+
+## Zagon na Windows (za razvoj)
+
+V PowerShellu uporabi `npm.cmd` namesto `npm`, če je izvajanje skript onemogočeno.
 
 Potrebuješ **Node.js 24.x** in brezplačno [Ollama](https://ollama.com/download). Ollama lahko namestiš tudi z:
 
@@ -50,14 +64,35 @@ Z `/nov` začneš nov pogovor, z `/izhod` zapreš odjemalca. `npm run doctor` pr
 | `list_directory` | vrne največ 200 vnosov v mapi |
 | `read_file` | prebere besedilno datoteko UTF-8 do 32 KiB |
 | `open_app` | zažene Beležnico ali Kalkulator |
+| `find` | poišče mapo ali datoteko po delu imena in vrne do 20 točnih poti |
+| `weather` | samo spletna različica: trenutno vreme v kraju (Open-Meteo) |
+| `wiki` | samo spletna različica: povzetek s slovenske Wikipedije z virom |
+| `organize` | pospravi datoteke v mapi v podmape po vrsti (Slike, Dokumenti, Video, Glasba, Arhivi, Programi, Ostalo); najprej pokaže načrt, premakne šele po odgovoru »da« |
+| `create_directories` | ustvari do 30 map naenkrat (npr. Šola/Matematika, Šola/Fizika) |
 
 Buddy opravi eno opravilo na sporočilo. Deluje v `workspace/` in dodatnih mapah, ki jih nastavi lokalni uporabnik. Obstoječih datotek ne prepisuje. Brisanje, poljubni sistemski ukazi in samodejno klikanje po drugih aplikacijah še niso vključeni.
+
+### Organizator
+
+- **Pospravljanje:** »Pospravi mapo prenosi« pokaže načrt premikov. Premik se izvede samo, če je naslednje sporočilo »da«; vsako drugo sporočilo načrt prekliče. Model sam premika ne more potrditi. Ničesar ne izbriše in ne prepiše (če ime v ciljni mapi že obstaja, datoteko preskoči). Bližnjic (`.lnk`, `.url`), skritih datotek in nedokončanih prenosov ne premika. Korena diska in domače mape ne pospravlja. Največ 500 datotek naenkrat, samo datoteke na prvi ravni mape.
+- **Struktura map:** »Naredi mape za šolo: matematika, fizika« ustvari vse mape v enem koraku. Vse poti se preverijo, preden se ustvari prva.
+- **Urnik ali seznam opravil:** »Naredi mi tedenski urnik v urnik.md« ustvari pregledno datoteko Markdown s seznamom ali tabelo. Daljša vsebina lahko traja do 2 minuti.
+
+### Dostop do diska in zaklenjene mape
+
+`setup:local` doda mapo `disk` (koren sistemskega diska, npr. `C:\`), zato Buddy dostopa do map po celem računalniku. Vsak rezultat vsebuje polje `location` s točno absolutno potjo, ki jo Buddy pove v odgovoru. Absolutne poti v sporočilu (npr. `C:\Users\Ime\Slike`) backend sam pretvori v dovoljeno mapo.
+
+Za vsa opravila, tudi branje in iskanje, so zaklenjene: `Windows` (z `System32`), `Program Files`, `Program Files (x86)`, `ProgramData`, `$Recycle.Bin`, `System Volume Information`, `Recovery`, `Boot`, uporabnikov `AppData` (zagonska mapa, profili brskalnikov) in `.ssh` ter Buddyjeva `.env` in `data`. Zaklenjeno je tudi vse, kar se zažene samodejno: datoteke in mape z začetno piko v domači mapi (`.bashrc`, `.gitconfig`, `.config`), profili `PowerShell` in `WindowsPowerShell` ter mape `.git` (kljuke ob commitu) kjerkoli na disku. Celotna ciljna pot se preveri, preden se ustvari katerakoli mapa. Zaklep preveri delavec pri vsakem delu poti, preden kaj ustvari, zato ga model ne more obiti. Iskanje (`find`) preskoči zaklenjene mape in povezave ter se ustavi po 5000 mapah, 5 sekundah ali 20 zadetkih.
 
 Pogovor ima spomin v pomnilniku backend procesa: do 20 zadnjih izmenjav, največ 50 pogovorov. Količina zgodovine se prilagodi kontekstu modela (pri `BUDDY_OLLAMA_NUM_CTX=4096` približno 6.000 znakov, pri 8192 približno 18.000). Pri daljših pogovorih najstarejša sporočila odpadejo, pogovori brez aktivnosti 30 minut pa se izbrišejo. Vsebina posameznega odgovora je v spominu omejena na 12.000 znakov. Ob ponovnem zagonu se zgodovina izbriše; na disk se pogovori ne shranjujejo.
 
 ## Lokalno izvajanje
 
-Backend dostopa samo do lokalnega naslova Ollama in ne sledi preusmeritvam. Pred vsakim klicem modela preveri metapodatke ter zavrne oblačne modele. Noben del backenda ne kliče plačljivega ponudnika. Za izklop oblačnih funkcij tudi v samostojni aplikaciji Ollama nastavi `OLLAMA_NO_CLOUD=1` v uporabniških okoljskih spremenljivkah Windows in ponovno zaženi Ollama, kot opisuje [uradni FAQ](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features). Če nastavitveni skript sam zažene strežnik Ollama, to spremenljivko nastavi za ta proces.
+Brez spletne različice (`BUDDY_ONLINE=0`, privzeto) backend dostopa samo do lokalnega naslova Ollama in ne sledi preusmeritvam.
+
+**Spletna različica** (`BUDDY_ONLINE=1`) doda dve opravili: `weather` (trenutno vreme in temperatura v kraju, [Open-Meteo](https://open-meteo.com)) in `wiki` (kratek povzetek s [slovenske Wikipedije](https://sl.wikipedia.org)). Backend kliče samo `geocoding-api.open-meteo.com`, `api.open-meteo.com` in `sl.wikipedia.org`, prek HTTPS, z omejitvijo 10 s in 512 KiB na odgovor; preusmeritev na drug strežnik zavrne. Tem storitvam se pošlje le ime kraja ali iskani pojem, nikoli pogovor ali datoteke. Splošnega brskanja po spletu namenoma ni, ker bi lahko spletna stran modelu podtaknila navodila, model pa ima dostop do map. Model v obeh različicah pozna današnji datum.
+
+Backend nikoli ne sledi preusmeritvam pri Ollami. Pred vsakim klicem modela preveri metapodatke ter zavrne oblačne modele. Noben del backenda ne kliče plačljivega ponudnika. Za izklop oblačnih funkcij tudi v samostojni aplikaciji Ollama nastavi `OLLAMA_NO_CLOUD=1` v uporabniških okoljskih spremenljivkah Windows in ponovno zaženi Ollama, kot opisuje [uradni FAQ](https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features). Če nastavitveni skript sam zažene strežnik Ollama, to spremenljivko nastavi za ta proces.
 
 Model izbira preverjena opravila. Datotečna opravila gredo prek skritega procesa CMD, ki zažene fiksen Node worker. Uporabniške poti in vsebina potujejo po standardnem vhodu, ne kot ukaz lupine. Beležnica, Kalkulator in Raziskovalec se zaženejo neposredno z ločenimi argumenti. `launched` pomeni, da je Windows sprejel zagon procesa; backend ne preverja, ali se je okno prikazalo na zaslonu.
 
@@ -93,7 +128,7 @@ Največ RAM-a porabi lokalni model, ne backend. Izmerjeno na tem računalniku (m
 - `BUDDY_OLLAMA_KEEP_ALIVE` določa, kako dolgo ostane model naložen po zadnjem sporočilu (privzeto `2m`, prej `5m`; `0` = takoj sprosti, a vsak odgovor traja dlje).
 - Ob zaustavitvi backenda (Ctrl+C) se model takoj sprosti iz pomnilnika.
 - Če Ollamo zažene `setup:local`, vklopi tudi `OLLAMA_FLASH_ATTENTION=1` in `OLLAMA_KV_CACHE_TYPE=q8_0`, kar dodatno zmanjša pomnilnik konteksta. Za samostojno aplikacijo Ollama ju lahko nastaviš v uporabniških okoljskih spremenljivkah Windows.
-- `npm start` zažene Node z manjšo kopico (`--max-old-space-size=64 --lite-mode`); vsak delavec za opravila ima omejitev 32 MB.
+- `npm start` zažene Node z manjšo kopico (`--max-old-space-size=64 --max-semi-space-size=1`); vsak delavec za opravila ima omejitev 32 MB.
 
 Za računalnik z manj pomnilnika lahko uporabiš `qwen3:4b` (približno 2,5 GB prenosa). Na tem računalniku sta nameščena oba modela, izbran je `qwen3:8b`; manjši model lahko slabše oblikuje slovenske stavke.
 

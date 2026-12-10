@@ -33,7 +33,7 @@ async function isRunning() {
 }
 
 async function defaultFolders() {
-  let candidates = { prenosi: path.join(os.homedir(), 'Downloads') };
+  let candidates = { prenosi: path.join(os.homedir(), 'Downloads'), disk: path.parse(os.homedir()).root };
   if (process.platform === 'win32') {
     try {
       const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -73,7 +73,8 @@ try {
   const settings = {
     BUDDY_AI_PROVIDER: 'ollama', BUDDY_OLLAMA_MODEL: model, BUDDY_OLLAMA_URL: ollamaUrl,
     BUDDY_TOKEN: process.env.BUDDY_TOKEN || randomBytes(32).toString('hex'),
-    BUDDY_FOLDERS: `'${JSON.stringify(folders).replaceAll("'", '\\u0027')}'`
+    BUDDY_FOLDERS: `'${JSON.stringify(folders).replaceAll("'", '\\u0027')}'`,
+    BUDDY_ONLINE: process.env.BUDDY_ONLINE === '1' ? '1' : '0'
   };
   for (const [key, value] of Object.entries(settings)) {
     const pattern = new RegExp(`^${key}=.*$`, 'mu');
@@ -81,5 +82,5 @@ try {
   }
   await writeFile(filename, contents, { mode: 0o600 });
   console.log(`Pripravljeno. Dovoljene mape: workspace, ${Object.keys(folders).join(', ') || '(brez dodatnih map)'}.`);
-  console.log('Zazeni npm start, nato v drugem terminalu npm run chat. Placljiv API ali racun nista potrebna.');
+  console.log('Buddyja zazenes z Start\\Buddy.exe (ali npm start in v drugem terminalu npm run chat). Placljiv API ali racun nista potrebna.');
 } catch (error) { console.error(error.message); process.exitCode = 1; }
