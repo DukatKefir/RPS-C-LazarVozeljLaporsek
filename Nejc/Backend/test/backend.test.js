@@ -35,6 +35,23 @@ test('installed programs: Start menu names resolve; paths, shells, uninstallers 
   assert.deepEqual(validateAction({ type: 'open_app', app: ' Discord ' }), { type: 'open_app', app: 'Discord' });
 });
 
+test('one message can run several steps in order; a failure stops the rest and is reported', async t => {
+  const steps = [
+    { type: 'create_directory', path: 'Šola' },
+    { type: 'create_file', path: 'Šola/urnik.txt', content: 'pon' },
+    { type: 'create_file', path: 'Šola/urnik.txt', content: 'znova' },
+    { type: 'create_file', path: 'Šola/ne.txt', content: 'x' }
+  ];
+  const { service, root } = await fixture(t, { planner: async () => ({ reply: 'Ok', actions: steps }) });
+  const result = await service.chat('Naredi mapo Šola in v njej urnik.txt');
+  assert.deepEqual(result.actions.map(action => action.type), ['create_directory', 'create_file']);
+  assert.equal(await readFile(path.join(root, 'Šola', 'urnik.txt'), 'utf8'), 'pon');
+  assert.match(result.reply, /Naslednje opravilo ni uspelo: Datoteka ze obstaja/u);
+  await assert.rejects(access(path.join(root, 'Šola', 'ne.txt')), { code: 'ENOENT' });
+  const { validatePlan } = await import('../src/planner.js');
+  assert.throws(() => validatePlan({ reply: '', actions: Array(6).fill({ type: 'open_app', app: 'Word' }) }), { status: 502 });
+});
+
 test('delete: only what Buddy created itself, never pre-existing files or folders', async t => {
   const { service, root } = await fixture(t);
   await mkdir(path.join(root, 'obstojece'));
@@ -283,9 +300,10 @@ test('Ollama integration sends structured schema and handles malformed replies a
     assert.equal(request.stream, false);
     assert.equal(request.format.type, 'object');
     assert.equal(request.messages.at(-1).content, 'Vprašanje');
-    return new Response(JSON.stringify({ message: { content: JSON.stringify({ reply: 'Odgovor', action: null }) } }));
+    assert.equal(request.format.properties.actions.maxItems, 5);
+    return new Response(JSON.stringify({ message: { content: JSON.stringify({ reply: 'Odgovor', actions: [] }) } }));
   } });
-  assert.deepEqual(await planner('Vprašanje'), { reply: 'Odgovor', action: null });
+  assert.deepEqual(await planner('Vprašanje'), { reply: 'Odgovor', actions: [], action: null });
   for (const fetchImpl of [async () => new Response('broken'), async () => { throw new Error('offline'); }]) {
     const broken = createPlanner({ provider: 'ollama', model: 'test', fetchImpl });
     await assert.rejects(broken('Vprašanje'), { status: 502 });

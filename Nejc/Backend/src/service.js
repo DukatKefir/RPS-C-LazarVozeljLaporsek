@@ -225,15 +225,22 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
           }
           const history = (conversations.get(key)?.turns ?? []).map(turn => ({ ...turn }));
           const plan = validatePlan(await planMessage(message, { history, folders: [...roots.keys()], folderPaths: Object.fromEntries(roots) }));
-          // The model can only ask for a plan; moving needs the user's own confirmation above.
-          if (plan.action?.type === 'organize') delete plan.action.confirm;
-          const action = plan.action ? await execute(plan.action) : null;
-          if (action?.type === 'organize' && action.status === 'planned' && action.moves.length) {
-            pendingOrganize.set(key, { type: 'organize', path: action.path, ...(action.folder ? { folder: action.folder } : {}) });
+          // Steps run in order; the first failure stops the rest and is reported after what already worked.
+          const actions = [];
+          let failure = null;
+          for (const planned of plan.actions) {
+            // The model can only ask for a plan; moving needs the user's own confirmation above.
+            if (planned.type === 'organize') delete planned.confirm;
+            try { actions.push(await execute(planned)); } catch (error) { failure = error; break; }
           }
-          const reply = action ? actionReply(action) : plan.reply;
+          if (failure && !actions.length) throw failure;
+          const tidy = actions.find(action => action.type === 'organize' && action.status === 'planned' && action.moves.length);
+          if (tidy) pendingOrganize.set(key, { type: 'organize', path: tidy.path, ...(tidy.folder ? { folder: tidy.folder } : {}) });
+          const reply = actions.length
+            ? actions.map(actionReply).join('\n\n') + (failure ? `\n\nNaslednje opravilo ni uspelo: ${failure.status ? failure.message : 'notranja napaka'}. Ostala opravila niso bila izvedena.` : '')
+            : plan.reply;
           remember(key, message, reply);
-          return { reply, action, conversationId: key };
+          return { reply, action: actions.at(-1) ?? null, actions, conversationId: key };
         } catch (error) {
           remember(key, message, `Zahteva ni uspela: ${error.status ? error.message : 'notranja napaka'}. Opravilo ni potrjeno kot uspesno.`);
           throw error;
