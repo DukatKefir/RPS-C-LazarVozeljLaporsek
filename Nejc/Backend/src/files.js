@@ -1,8 +1,9 @@
 import path from 'node:path';
-import { lstat, realpath, mkdir, open, opendir, rename } from 'node:fs/promises';
-import { launchDesktop } from './desktop.js';
+import { lstat, realpath, mkdir, open, opendir, readdir, rename } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { launchDesktop, blockedApp } from './desktop.js';
 
-export const actionTypes = ['create_file', 'create_directory', 'create_directories', 'read_file', 'list_directory', 'open_directory', 'open_app', 'find', 'organize', 'weather', 'wiki'];
+export const actionTypes = ['create_file', 'create_directory', 'create_directories', 'read_file', 'list_directory', 'open_directory', 'open_app', 'find', 'organize', 'delete', 'weather', 'wiki'];
 // Answered from fixed web sources by the service, never by the file worker.
 export const onlineActionTypes = ['weather', 'wiki'];
 
@@ -47,8 +48,12 @@ export function validateAction(action) {
   if (!action || typeof action !== 'object' || Array.isArray(action)) throw new BuddyError('Opravilo mora biti objekt.');
   if (!actionTypes.includes(action.type)) throw new BuddyError('Nepodprto opravilo.');
   if (action.type === 'open_app') {
-    if (Object.keys(action).some(key => !['type', 'app'].includes(key)) || !['notepad', 'calculator'].includes(action.app)) throw new BuddyError('Dovoljeni aplikaciji sta notepad in calculator.');
-    return { type: action.type, app: action.app };
+    // A program name from the Start menu, never a path or command line.
+    if (Object.keys(action).some(key => !['type', 'app'].includes(key)) || typeof action.app !== 'string' || !action.app.trim() || action.app.length > 80 || /[\\/:*?"<>|\x00-\x1f]/u.test(action.app)) {
+      throw new BuddyError('Navedi ime nameščenega programa, npr. Word ali Discord (brez poti).');
+    }
+    if (blockedApp.test(action.app)) throw new BuddyError('Lupin, sistemskih orodij in odstranjevalnikov ne zaganjam.');
+    return { type: action.type, app: action.app.trim() };
   }
   if (onlineActionTypes.includes(action.type)) {
     const field = action.type === 'weather' ? 'place' : 'topic';
@@ -95,11 +100,22 @@ export async function prepareRoot(root) {
   return realpath(root);
 }
 
-export async function executeFileAction(root, rawAction, { launch = launchDesktop, blocked = [] } = {}) {
+// Sends a file or an empty folder to the Recycle Bin, so a deletion can be undone.
+export function recycleToBin(target) {
+  const powershell = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const script = "Add-Type -AssemblyName Microsoft.VisualBasic; $p=$env:BUDDY_RECYCLE; if (Test-Path -LiteralPath $p -PathType Container) { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p,'OnlyErrorDialogs','SendToRecycleBin') } else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,'OnlyErrorDialogs','SendToRecycleBin') }";
+  return new Promise((resolve, reject) => {
+    // The path travels in an environment variable, never inside the command text.
+    execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...process.env, BUDDY_RECYCLE: target }, windowsHide: true, timeout: 8000 },
+      error => error ? reject(new BuddyError('Premik v Koš ni uspel.', 500)) : resolve());
+  });
+}
+
+export async function executeFileAction(root, rawAction, { launch = launchDesktop, blocked = [], recycle = recycleToBin } = {}) {
   const action = validateAction(rawAction);
   if (action.type === 'open_app') {
-    await launch(action);
-    return { type: action.type, app: action.app, status: 'launched' };
+    const name = await launch(action);
+    return { type: action.type, app: typeof name === 'string' ? name : action.app, status: 'launched' };
   }
   const guard = target => {
     if (isInside(target, blocked)) throw new BuddyError('Ta mapa je zaklenjena: sistemskih in zasebnih map (Windows, Program Files, ProgramData, AppData) Buddy ne odpira in ne spreminja.', 403);
@@ -113,10 +129,18 @@ export async function executeFileAction(root, rawAction, { launch = launchDeskto
   if (action.type === 'create_directories') {
     for (const sub of action.paths) guard(path.join(canonicalRoot, ...parts, ...sub.split('/')));
     const created = [];
-    for (const sub of action.paths) created.push((await executeFileAction(root, { type: 'create_directory', path: [...parts, sub].join('/') }, { launch, blocked })).location);
-    return { type: action.type, path: action.path, ...(action.folder === undefined ? {} : { folder: action.folder }), location: path.join(canonicalRoot, ...parts), created, status: 'completed' };
+    const createdNow = [];
+    for (const sub of action.paths) {
+      const made = await executeFileAction(root, { type: 'create_directory', path: [...parts, sub].join('/') }, { launch, blocked });
+      created.push(made.location);
+      createdNow.push(...made.createdNow);
+    }
+    return { type: action.type, path: action.path, ...(action.folder === undefined ? {} : { folder: action.folder }), location: path.join(canonicalRoot, ...parts), created, createdNow, status: 'completed' };
   }
-  const isFile = ['create_file', 'read_file'].includes(action.type);
+  if (action.type === 'delete' && !parts.length) throw new BuddyError('Navedi datoteko ali mapo za brisanje.');
+  const isFile = ['create_file', 'read_file', 'delete'].includes(action.type);
+  // Only folders this call really made count as created by Buddy, never ones that already existed.
+  const createdNow = [];
   const directories = isFile ? parts.slice(0, -1) : parts;
   let current = canonicalRoot;
   for (const part of directories) {
@@ -124,7 +148,7 @@ export async function executeFileAction(root, rawAction, { launch = launchDeskto
     // Check before mkdir, so a blocked parent never gets new subfolders.
     guard(current);
     if (['create_file', 'create_directory'].includes(action.type)) {
-      try { await mkdir(current); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      try { await mkdir(current); createdNow.push(current); } catch (error) { if (error.code !== 'EEXIST') throw error; }
     }
     const stat = await lstat(current);
     if (stat.isSymbolicLink() || !stat.isDirectory() || (await realpath(current)).toLowerCase() !== current.toLowerCase()) {
@@ -134,6 +158,14 @@ export async function executeFileAction(root, rawAction, { launch = launchDeskto
   const target = isFile ? path.join(current, parts.at(-1)) : current;
   guard(target);
   const result = { type: action.type, path: action.path, ...(action.folder === undefined ? {} : { folder: action.folder }), location: target, status: 'completed' };
+  if (action.type === 'create_directory') return { ...result, createdNow };
+  if (action.type === 'delete') {
+    const stat = await lstat(target);
+    if (stat.isSymbolicLink() || (await realpath(target)).toLowerCase() !== target.toLowerCase()) throw new BuddyError('Povezav in preusmeritev ne brišem.');
+    if (stat.isDirectory() && (await readdir(target)).length) throw new BuddyError('Mapa ni prazna. Najprej izbriši datoteke v njej.', 409);
+    await recycle(target);
+    return { ...result, status: 'recycled' };
+  }
   if (action.type === 'find') {
     const needle = action.name.toLowerCase();
     const matches = [];
@@ -232,6 +264,7 @@ export async function executeFileAction(root, rawAction, { launch = launchDeskto
       if (error.code === 'EEXIST') throw new BuddyError('Datoteka ze obstaja. Prepisovanje ni dovoljeno.', 409);
       throw error;
     } finally { await file?.close(); }
+    return { ...result, createdNow: [...createdNow, target] };
   }
   return result;
 }

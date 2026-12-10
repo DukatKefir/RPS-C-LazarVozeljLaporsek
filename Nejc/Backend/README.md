@@ -10,9 +10,10 @@ To je Nejčev backend del projekta. Lik, prosojno okno ob opravilni vrstici in a
 - Če je H.E.L.P.Y že nameščen, isti EXE (ali Spremeni/Odstrani v Aplikacijah) ponudi:
   - **Popravi**: ponovno razširi datoteke, preveri Node.js, Ollamo in model; ohrani `.env` (žeton, mape), `data` in `workspace`.
   - **Spremeni**: vklopi ali izklopi spletni dostop in bližnjici, brez ponovnega prenosa.
+  - **Posodobi z GitHuba**: preveri zadnji commit, ki je spremenil mapo `Nejc` na veji `Nejc` repozitorija `DukatKefir/RPS-C-LazarVozeljLaporsek`, in prenese nove datoteke (`Backend`, `Assets`, `Start\Buddy.exe`, installer). Ohrani `.env`, `data` in `workspace`. Repozitorij je javen; če postane zaseben, installer to pove, dostop pa dobiš z okoljsko spremenljivko `GITHUB_TOKEN` osebe, ki ima pravice. Posodobitev zaženeš tudi iz H.E.L.P.Y (desni klik > Preveri posodobitve). Na GitHub gre le, ko to izbereš sam. Ljudje dobijo le to, kar je potisnjeno (push) na vejo `Nejc`; po spremembi backenda najprej poženi `build.cmd`, nato commit in push.
   - **Odstrani**: izbriše program, bližnjici in vnos v Aplikacijah. Datoteke v `workspace` ostanejo. Model izbriše le, če to obkljukaš; Ollama ostane nameščena, ker jo lahko uporabljajo drugi programi.
   - Pred popravilom ali odstranitvijo installer sam zapre H.E.L.P.Y.
-- Možnosti brez okna: `--target <mapa>`, `--install|--repair|--modify|--uninstall`, `--online|--offline`, `--no-shortcuts`, `--remove-model`, `--force-node`, `--yes`.
+- Možnosti brez okna: `--target <mapa>`, `--install|--repair|--modify|--update|--uninstall`, `--online|--offline`, `--no-shortcuts`, `--remove-model`, `--force-node`, `--yes`.
 - `Nejc\Start\Buddy.exe` po potrebi zažene Ollamo in backend (skrito, dnevnik v `Backend\data\backend.log`), nato pokaže lik H.E.L.P.Y nad opravilno vrstico. Klik na lik odpre okno za pogovor, lik lahko premakneš z miško, desni klik ponudi Nov pogovor in Zapri. Slike so v `Nejc\Assets`: `idle.png` (miruje), `thinking.png` (čaka na model) in `talking.png` (odgovarja); manjkajoča slika se nadomesti z `idle.png`. Vse morajo imeti enako velikost platna (2000×2000) in prosojno ozadje. Ob zaprtju lika se ustavi tudi backend.
 - Oba EXE zgradiš z `Nejc\Installer\build.cmd` (uporabi `csc.exe`, ki je del Windows). Ikona `Nejc\Assets\helpy.ico` je narejena iz `idle.png`; ob novi sliki jo ustvari znova.
 
@@ -63,7 +64,8 @@ Z `/nov` začneš nov pogovor, z `/izhod` zapreš odjemalca. `npm run doctor` pr
 | `open_directory` | pošlje zahtevo Raziskovalcu za odpiranje mape |
 | `list_directory` | vrne največ 200 vnosov v mapi |
 | `read_file` | prebere besedilno datoteko UTF-8 do 32 KiB |
-| `open_app` | zažene Beležnico ali Kalkulator |
+| `open_app` | odpre katerikoli program iz menija Start (Steam, Word, Discord, Kalkulator …), brez argumentov |
+| `delete` | premakne v Koš datoteko ali prazno mapo, vendar samo tisto, ki jo je ustvaril H.E.L.P.Y |
 | `find` | poišče mapo ali datoteko po delu imena in vrne do 20 točnih poti |
 | `weather` | samo spletna različica: trenutno vreme v kraju (Open-Meteo) |
 | `wiki` | samo spletna različica: povzetek s slovenske Wikipedije z virom |
@@ -71,6 +73,10 @@ Z `/nov` začneš nov pogovor, z `/izhod` zapreš odjemalca. `npm run doctor` pr
 | `create_directories` | ustvari do 30 map naenkrat (npr. Šola/Matematika, Šola/Fizika) |
 
 Buddy opravi eno opravilo na sporočilo. Deluje v `workspace/` in dodatnih mapah, ki jih nastavi lokalni uporabnik. Obstoječih datotek ne prepisuje. Brisanje, poljubni sistemski ukazi in samodejno klikanje po drugih aplikacijah še niso vključeni.
+
+**Programi:** seznam pride iz menija Start (`Get-StartApps`), zagon gre prek `shell:AppsFolder`, enako kot klik v meniju. Slovenska imena (kalkulator, beležnica, nastavitve …) se prevedejo; če ime ustreza več programom, H.E.L.P.Y vpraša, katerega. Nikoli ne zažene lupin in sistemskih orodij (Command Prompt, PowerShell, Terminal, urejevalnik registra), odstranjevalnikov in spletnih povezav, niti poljubne datoteke .exe iz map.
+
+**Brisanje:** H.E.L.P.Y si v `data/created.json` zapomni le poti, ki jih je res ustvaril sam (ne map, ki so že obstajale). Samo te lahko izbriše, in to v Koš, od koder jih obnoviš. Mapo izbriše le, če je prazna.
 
 ### Organizator
 

@@ -132,6 +132,7 @@ class CharacterForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("Pogovor", null, (s, e) => ToggleChat());
         menu.Items.Add("Nov pogovor", null, (s, e) => ResetChat());
+        menu.Items.Add("Preveri posodobitve", null, (s, e) => CheckUpdates(Path.GetDirectoryName(assets)));
         menu.Items.Add("Zapri H.E.L.P.Y", null, (s, e) => Close());
         picture.ContextMenuStrip = menu;
         picture.MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { pressAt = e.Location; dragging = false; } };
@@ -143,6 +144,18 @@ class CharacterForm : Form
         };
         picture.MouseUp += (s, e) => { if (e.Button == MouseButtons.Left && !dragging) ToggleChat(); };
         talkTimer.Tick += (s, e) => { talkTimer.Stop(); SetState("idle"); };
+    }
+
+    // Opens the installer on its update page; it checks GitHub and closes H.E.L.P.Y before updating.
+    static void CheckUpdates(string root)
+    {
+        foreach (var setup in new[] { Path.Combine(root, "DesktopBuddySetup.exe"), Path.Combine(root, @"Installer\DesktopBuddySetup.exe") })
+        {
+            if (!File.Exists(setup)) continue;
+            Process.Start(new ProcessStartInfo(setup, "--update --target " + Common.Quote(root)) { UseShellExecute = true });
+            return;
+        }
+        MessageBox.Show("Installer DesktopBuddySetup.exe ni najden. Prenesi ga znova.", "H.E.L.P.Y", MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     void SetState(string state)

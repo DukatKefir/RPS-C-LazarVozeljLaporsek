@@ -14,6 +14,46 @@ import { desktopCommand } from '../src/desktop.js';
 import { createOnline } from '../src/online.js';
 import { planSchemaFor } from '../src/planner.js';
 
+test('installed programs: Start menu names resolve; paths, shells, uninstallers and web links are refused', async () => {
+  const { resolveStartApp } = await import('../src/desktop.js');
+  const apps = [
+    { Name: 'Word', AppID: 'Microsoft.Office.WINWORD.EXE.15' }, { Name: 'Calculator', AppID: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App' },
+    { Name: 'Python 3.13', AppID: 'a' }, { Name: 'Python 3.14 (64-bit)', AppID: 'b' }, { Name: 'Microsoft Teams', AppID: 'c' },
+    { Name: 'Uninstall Node.js', AppID: 'd' }, { Name: 'Steam Support Center', AppID: 'http://support.steampowered.com/' },
+    { Name: 'Windows PowerShell', AppID: 'e' }
+  ];
+  assert.equal(resolveStartApp('word', apps).Name, 'Word');
+  assert.equal(resolveStartApp('Kalkulator', apps).Name, 'Calculator');
+  assert.equal(resolveStartApp('teams', apps).Name, 'Microsoft Teams');
+  await assert.rejects(async () => resolveStartApp('Python', apps), { status: 409 });
+  await assert.rejects(async () => resolveStartApp('Node.js', apps), { status: 404 });
+  await assert.rejects(async () => resolveStartApp('Steam Support', apps), { status: 404 });
+  await assert.rejects(async () => resolveStartApp('Windows PowerShell', apps), { status: 404 });
+  for (const app of ['C:\\Users\\x\\Downloads\\virus.exe', 'cmd', 'PowerShell', 'Uninstall Steam', 'word /evil', '']) {
+    assert.throws(() => validateAction({ type: 'open_app', app }), { status: 400 }, app);
+  }
+  assert.deepEqual(validateAction({ type: 'open_app', app: ' Discord ' }), { type: 'open_app', app: 'Discord' });
+});
+
+test('delete: only what Buddy created itself, never pre-existing files or folders', async t => {
+  const { service, root } = await fixture(t);
+  await mkdir(path.join(root, 'obstojece'));
+  await writeFile(path.join(root, 'obstojece', 'moje.txt'), 'uporabnikovo');
+  await assert.rejects(service.action({ type: 'delete', path: 'obstojece/moje.txt' }), { status: 403 });
+  await assert.rejects(service.action({ type: 'delete', path: 'obstojece' }), { status: 403 });
+  // Buddy creates a file inside a folder that already existed: only the file becomes Buddy's.
+  const made = await service.action({ type: 'create_file', path: 'obstojece/nova/buddy.txt', content: 'x' });
+  assert.deepEqual(made.createdNow.map(item => path.relative(root, item)), [path.join('obstojece', 'nova'), path.join('obstojece', 'nova', 'buddy.txt')]);
+  await assert.rejects(service.action({ type: 'delete', path: 'obstojece/nova' }), { status: 409 });
+  // Real removal goes to the Recycle Bin; exercised directly with a stand-in to keep the test machine's bin clean.
+  const recycled = [];
+  const result = await executeFileAction(root, { type: 'delete', path: 'obstojece/nova/buddy.txt' }, { recycle: async target => { recycled.push(target); await rm(target); } });
+  assert.equal(result.status, 'recycled');
+  assert.equal(recycled.length, 1);
+  await assert.rejects(executeFileAction(root, { type: 'delete', path: '.' }), { status: 400 });
+  assert.equal(await readFile(path.join(root, 'obstojece', 'moje.txt'), 'utf8'), 'uporabnikovo');
+});
+
 function fakeWeb(handler) {
   const calls = [];
   return { calls, client: createOnline({ fetchImpl: async (url, options) => { calls.push(String(url)); assert.match(options.headers['User-Agent'], /^HELPY-DesktopBuddy/u); return handler(new URL(url)); } }) };

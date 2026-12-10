@@ -20,10 +20,102 @@ using Microsoft.Win32;
 
 class Choice
 {
-    public string Mode;          // install, repair, modify, uninstall
+    public string Mode;          // install, repair, modify, update, uninstall
     public bool Online;
     public bool Shortcuts = true;
     public bool RemoveModel;
+    public Release Latest;       // newest GitHub version, or null when it could not be checked
+    public string LatestError;
+    public string InstalledVersion;
+}
+
+class Release
+{
+    public string Sha, Date, Message;
+}
+
+// Updates come from the Nejc folder of the project's GitHub repository.
+static class GitHub
+{
+    public const string Owner = "DukatKefir", Repo = "RPS-C-LazarVozeljLaporsek", Branch = "Nejc", Folder = "Nejc";
+
+    static WebClient Client()
+    {
+        var web = new WebClient { Encoding = Encoding.UTF8 };
+        web.Headers[HttpRequestHeader.UserAgent] = "HELPY-DesktopBuddy-Setup";
+        // Optional, for when the repository is private: a token of someone who has access.
+        var token = Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? Environment.GetEnvironmentVariable("GH_TOKEN");
+        if (!string.IsNullOrEmpty(token)) web.Headers[HttpRequestHeader.Authorization] = "Bearer " + token;
+        return web;
+    }
+
+    static string Explain(WebException error)
+    {
+        var response = error.Response as HttpWebResponse;
+        if (response != null && (response.StatusCode == HttpStatusCode.NotFound || response.StatusCode == HttpStatusCode.Unauthorized || response.StatusCode == HttpStatusCode.Forbidden))
+            return "Ni dostopa do repozitorija " + Owner + "/" + Repo + " (je zaseben ali omejen). Za dostop nastavi GITHUB_TOKEN osebe, ki ima pravice.";
+        return "GitHub ni dosegljiv. Preveri internetno povezavo.";
+    }
+
+    // The newest commit that changed the Nejc folder on the Nejc branch.
+    public static Release Latest(out string error)
+    {
+        error = null;
+        try
+        {
+            using (var web = Client())
+            {
+                var json = web.DownloadString("https://api.github.com/repos/" + Owner + "/" + Repo + "/commits?sha=" + Branch + "&path=" + Folder + "&per_page=1");
+                var list = new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<object[]>(json);
+                var item = (System.Collections.Generic.Dictionary<string, object>)list[0];
+                var commit = (System.Collections.Generic.Dictionary<string, object>)item["commit"];
+                var author = (System.Collections.Generic.Dictionary<string, object>)commit["author"];
+                var sha = Convert.ToString(item["sha"]);
+                if (!Regex.IsMatch(sha, "^[0-9a-f]{40}$")) { error = "GitHub je vrnil neveljaven odgovor."; return null; }
+                return new Release { Sha = sha, Date = Convert.ToString(author["date"]).Replace("T", " ").TrimEnd('Z'), Message = Convert.ToString(commit["message"]).Split('\n')[0] };
+            }
+        }
+        catch (WebException web) { error = Explain(web); return null; }
+        catch (Exception) { error = "GitHub je vrnil neveljaven odgovor."; return null; }
+    }
+
+    // Replaces Backend, Assets, Start and the installer copy with that commit's files; keeps .env, data and workspace.
+    public static void Apply(string target, Release release)
+    {
+        var zipFile = Path.Combine(Path.GetTempPath(), "helpy-update-" + release.Sha.Substring(0, 8) + ".zip");
+        try
+        {
+            using (var web = Client()) web.DownloadFile("https://api.github.com/repos/" + Owner + "/" + Repo + "/zipball/" + release.Sha, zipFile);
+        }
+        catch (WebException error) { Common.Fail(Explain(error)); }
+        var root = target.TrimEnd('\\') + "\\";
+        int count = 0;
+        using (var zip = ZipFile.OpenRead(zipFile))
+        {
+            foreach (var entry in zip.Entries)
+            {
+                // Entries look like "<repo>-<sha>/Nejc/Backend/src/files.js".
+                var parts = entry.FullName.Split(new[] { '/' }, 3);
+                if (parts.Length < 3 || parts[1] != Folder || parts[2].Length == 0 || parts[2].EndsWith("/")) continue;
+                var relative = parts[2].Replace('/', '\\');
+                var lower = relative.ToLowerInvariant();
+                string destination;
+                if (lower == @"installer\desktopbuddysetup.exe") destination = Path.Combine(target, "DesktopBuddySetup.exe");
+                else if (lower.StartsWith(@"backend\") || lower.StartsWith(@"assets\") || lower.StartsWith(@"start\")) destination = Path.Combine(target, relative);
+                else continue;
+                if (lower == @"backend\.env" || lower.StartsWith(@"backend\data\") || lower.StartsWith(@"backend\workspace\")) continue;
+                destination = Path.GetFullPath(destination);
+                if (!destination.StartsWith(root, StringComparison.OrdinalIgnoreCase)) Common.Fail("Neveljavna pot v posodobitvi: " + entry.FullName);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                try { entry.ExtractToFile(destination, true); count++; }
+                catch (IOException) { Common.Fail("Datoteke " + destination + " ni mogoče zamenjati. Zapri H.E.L.P.Y in poskusi znova."); }
+            }
+        }
+        File.Delete(zipFile);
+        if (count == 0) Common.Fail("V posodobitvi ni datotek za mapo " + Folder + ".");
+        File.WriteAllText(Path.Combine(target, "version.txt"), release.Sha, new UTF8Encoding(false));
+        Console.WriteLine("Posodobljenih datotek: " + count + ".");
+    }
 }
 
 static class Setup
@@ -47,7 +139,7 @@ static class Setup
         {
             var arg = args[i];
             if (arg == "--target" && i + 1 < args.Length) target = args[++i];
-            else if (arg == "--install" || arg == "--repair" || arg == "--modify" || arg == "--uninstall") mode = arg.Substring(2);
+            else if (arg == "--install" || arg == "--repair" || arg == "--modify" || arg == "--update" || arg == "--uninstall") mode = arg.Substring(2);
             else if (arg == "--online") online = "1";
             else if (arg == "--offline") online = "0";
             else if (arg == "--no-shortcuts") shortcuts = false;
@@ -74,6 +166,13 @@ static class Setup
             RemoveModel = removeModel
         };
         if (!installed && choice.Mode != "install") Common.Fail("H.E.L.P.Y v " + target + " ni nameščen. Najprej ga namesti.");
+        if (installed)
+        {
+            var versionFile = Path.Combine(target, "version.txt");
+            choice.InstalledVersion = File.Exists(versionFile) ? File.ReadAllText(versionFile).Trim() : "";
+            // Only an installed copy asks GitHub, and only now that the user opened the installer.
+            if (ask || choice.Mode == "update") choice.Latest = GitHub.Latest(out choice.LatestError);
+        }
         if (ask)
         {
             Application.EnableVisualStyles();
@@ -84,6 +183,18 @@ static class Setup
         if (choice.Mode != "install") StopBuddy(target);
         if (choice.Mode == "uninstall") Uninstall(target, choice);
         else if (choice.Mode == "modify") Modify(target, choice);
+        else if (choice.Mode == "update")
+        {
+            if (choice.Latest == null) Common.Fail(choice.LatestError ?? "Posodobitve ni bilo mogoče preveriti.");
+            if (string.Equals(choice.Latest.Sha, choice.InstalledVersion, StringComparison.OrdinalIgnoreCase)) Console.WriteLine("Imaš že najnovejšo različico (" + choice.Latest.Sha.Substring(0, 7) + ").");
+            else
+            {
+                Console.WriteLine("Posodabljam na " + choice.Latest.Sha.Substring(0, 7) + " (" + choice.Latest.Date + "): " + choice.Latest.Message);
+                GitHub.Apply(target, choice.Latest);
+                Register(target);
+                Console.WriteLine("Končano. Nastavitve in datoteke v workspace so ostale. H.E.L.P.Y zaženi znova.");
+            }
+        }
         else Install(target, choice, forceNode);
 
         if (ask)
@@ -265,7 +376,9 @@ static class Setup
         using (var key = Registry.CurrentUser.CreateSubKey(UninstallKey(target)))
         {
             key.SetValue("DisplayName", Product);
-            key.SetValue("DisplayVersion", "0.1.0");
+            var versionFile = Path.Combine(target, "version.txt");
+            var version = File.Exists(versionFile) ? File.ReadAllText(versionFile).Trim() : "";
+            key.SetValue("DisplayVersion", version.Length >= 7 ? "0.1.0-" + version.Substring(0, 7) : "0.1.0");
             key.SetValue("Publisher", "RPS projekt");
             key.SetValue("InstallLocation", target);
             key.SetValue("DisplayIcon", Path.Combine(target, @"Start\Buddy.exe"));
@@ -365,9 +478,23 @@ static class SetupDialog
         };
         label(installed ? "H.E.L.P.Y je že nameščen v " + target + ". Kaj želiš narediti?" : "Namestitev v " + target + ". Prenese Node.js 24 in Ollamo (če manjkata) ter model qwen3:8b (~5,2 GB).", 44);
 
-        RadioButton repair = null, modify = null, remove = null;
+        RadioButton update = null, repair = null, modify = null, remove = null;
         if (installed)
         {
+            bool newer = choice.Latest != null && !string.Equals(choice.Latest.Sha, choice.InstalledVersion, StringComparison.OrdinalIgnoreCase);
+            // A found update is the suggested action unless the caller asked for something else.
+            if (newer && choice.Mode == "repair") choice.Mode = "update";
+            update = new RadioButton { Text = "Posodobi z GitHuba", Left = 16, Top = y, Width = 468, Checked = choice.Mode == "update", Enabled = newer };
+            form.Controls.Add(update);
+            y += 26;
+            var status = label(choice.Latest == null
+                ? (choice.LatestError ?? "Posodobitev ni bilo mogoče preveriti.")
+                : newer
+                    ? "Na voljo je nova različica " + choice.Latest.Sha.Substring(0, 7) + " (" + choice.Latest.Date + "): " + choice.Latest.Message
+                    : "Imaš najnovejšo različico (" + choice.Latest.Sha.Substring(0, 7) + ").", 40);
+            status.Left = 36;
+            status.Width = 448;
+            status.ForeColor = newer ? Color.DarkGreen : Color.DimGray;
             repair = new RadioButton { Text = "Popravi namestitev (datoteke, Node.js, Ollama, model)", Left = 16, Top = y, Width = 468, Checked = choice.Mode == "repair" };
             modify = new RadioButton { Text = "Spremeni (spletni dostop, bližnjice)", Left = 16, Top = y + 26, Width = 468, Checked = choice.Mode == "modify" };
             remove = new RadioButton { Text = "Odstrani H.E.L.P.Y", Left = 16, Top = y + 52, Width = 468, Checked = choice.Mode == "uninstall" };
@@ -400,17 +527,18 @@ static class SetupDialog
         {
             EventHandler sync = (s, e) =>
             {
-                online.Enabled = links.Enabled = !remove.Checked;
+                online.Enabled = links.Enabled = modify.Checked || repair.Checked;
                 model.Enabled = remove.Checked;
-                ok.Text = remove.Checked ? "Odstrani" : "Nadaljuj";
+                ok.Text = remove.Checked ? "Odstrani" : update.Checked ? "Posodobi" : "Nadaljuj";
             };
+            update.CheckedChanged += sync;
             repair.CheckedChanged += sync;
             modify.CheckedChanged += sync;
             remove.CheckedChanged += sync;
             sync(null, EventArgs.Empty);
         }
         if (form.ShowDialog() != DialogResult.OK) return false;
-        if (installed) choice.Mode = remove.Checked ? "uninstall" : modify.Checked ? "modify" : "repair";
+        if (installed) choice.Mode = remove.Checked ? "uninstall" : modify.Checked ? "modify" : update.Checked ? "update" : "repair";
         choice.Online = online.Checked;
         choice.Shortcuts = links.Checked;
         choice.RemoveModel = model != null && model.Checked;

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, realpath, stat } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { BuddyError, prepareRoot, validateAction, actionTypes, onlineActionTypes, isInside } from './files.js';
 import { createPlanner, validatePlan } from './planner.js';
 import { createOnline } from './online.js';
@@ -76,6 +76,16 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
   for (const [alias, directory] of roots) {
     if (isInside(directory, locked)) throw new BuddyError(`Mapa ${alias} je znotraj zaklenjene sistemske ali zasebne mape.`);
   }
+  // Paths Buddy itself created; only these may be deleted. Kept in the locked data folder.
+  const createdFile = path.join(dataDir, 'created.json');
+  let created = [];
+  try { created = JSON.parse(await readFile(createdFile, 'utf8')); } catch { created = []; }
+  if (!Array.isArray(created)) created = [];
+  const sameAs = target => entry => typeof entry === 'string' && entry.toLowerCase() === target.toLowerCase();
+  async function trackCreated(add, remove) {
+    created = created.filter(entry => !remove.some(target => sameAs(target)(entry))).concat(add).slice(-5000);
+    await writeFile(createdFile, JSON.stringify(created), { mode: 0o600 });
+  }
   const planMessage = planner ?? createPlanner({ ...aiOptions, online });
   const web = online ? (onlineClient ?? createOnline()) : null;
   const maxHistoryChars = historyChars ?? planMessage.historyChars ?? 24000;
@@ -108,7 +118,7 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
   }
   function actionReply(action) {
     const location = action.location;
-    if (action.type === 'open_app') return `Poslana je zahteva za zagon aplikacije ${action.app === 'notepad' ? 'Beležnica' : 'Kalkulator'}.`;
+    if (action.type === 'open_app') return `Zaganjam program ${action.app === 'notepad' ? 'Beležnica' : action.app === 'calculator' ? 'Kalkulator' : action.app}.`;
     if (action.type === 'weather') {
       const number = value => typeof value === 'number' ? String(Math.round(value * 10) / 10).replace('.', ',') : '?';
       return `${action.place}: zdaj ${number(action.temperature)} °C (občutek ${number(action.feelsLike)} °C), ${action.sky}, veter ${number(action.wind)} km/h, vlaga ${number(action.humidity)} %. Danes od ${number(action.min)} do ${number(action.max)} °C.\nVir: Open-Meteo`;
@@ -126,6 +136,7 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
         : `V ${location} ni datotek za pospravljanje.`;
       return `Pospravil sem ${location}: premaknjenih ${action.moves.length} datotek.\n${lines}${action.skipped ? `\nPreskočenih ${action.skipped} (ime že obstaja ali je datoteka v uporabi).` : ''}`;
     }
+    if (action.type === 'delete') return `Premaknil sem v Koš: ${location} (obnoviš ga lahko iz Koša).`;
     if (action.type === 'create_directories') return `Ustvarjene mape v ${location}:\n${action.created.map(created => `- ${created}`).join('\n')}`;
     if (action.type === 'open_directory') return `Poslana je zahteva za odpiranje mape ${location} v Raziskovalcu.`;
     if (action.type === 'read_file') return `Vsebina ${location}:\n${action.content}`;
@@ -143,6 +154,10 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
     if (isOnline && !web) throw new BuddyError('Spletni dostop je izklopljen. Vklopiš ga z DesktopBuddySetup.exe (Spremeni namestitev).', 403);
     const selectedRoot = roots.get(action.folder ?? 'workspace');
     if (!selectedRoot) throw new BuddyError('Ta mapa ni med dovoljenimi mapami.');
+    if (action.type === 'delete') {
+      const candidate = path.join(selectedRoot, ...action.path.split('/'));
+      if (!created.some(sameAs(candidate))) throw new BuddyError(`Brišem lahko samo datoteke in mape, ki sem jih ustvaril sam. ${candidate} ni med njimi.`, 403);
+    }
     const id = randomUUID();
     // Fail before mutation if the audit destination is unavailable.
     await audit({ id, type: action.type, status: 'started' });
@@ -156,8 +171,12 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
       await audit({ id, type: action.type, status: 'failed' });
       throw error;
     }
-    try { await audit({ id, type: action.type, status: 'completed' }); }
-    catch { return { id, ...result, warning: 'Opravilo je uspelo, zapis zakljucka v dnevnik pa ni uspel.' }; }
+    try {
+      if (result.createdNow?.length) await trackCreated(result.createdNow, []);
+      if (action.type === 'delete') await trackCreated([], [result.location]);
+      await audit({ id, type: action.type, status: 'completed' });
+    }
+    catch { return { id, ...result, warning: 'Opravilo je uspelo, zapis v dnevnik pa ni uspel.' }; }
     return { id, ...result };
   }
   async function exclusive(task) {
@@ -169,7 +188,7 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
   }
   return {
     state,
-    capabilities: () => ({ localOnly: !web, online: Boolean(web), folders: [...roots.keys()], actions: actionTypes, apps: ['notepad', 'calculator'], history: 'memory' }),
+    capabilities: () => ({ localOnly: !web, online: Boolean(web), folders: [...roots.keys()], actions: actionTypes, apps: 'start-menu', history: 'memory' }),
     aiStatus: async () => planMessage.status ? planMessage.status() : { ready: false, provider: 'custom', localOnly: true },
     resetChat(conversationId) {
       if (busy) throw new BuddyError('Pocakaj na zakljucek trenutnega opravila.', 409);
