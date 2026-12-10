@@ -9,6 +9,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -186,10 +187,14 @@ class CharacterForm : Form
         chat.SetBusy(true);
         SetState("thinking");
         talkTimer.Stop();
+        var deletes = new List<string>();
         try
         {
             var body = new Dictionary<string, object> { { "message", message }, { "conversationId", conversation } };
-            var reply = await Task.Run(() => Post("/chat", body));
+            var data = await Task.Run(() => Post("/chat", body));
+            object value;
+            var reply = data.TryGetValue("reply", out value) ? Convert.ToString(value) : "";
+            deletes = PlannedDeletes(data);
             chat.Append("H.E.L.P.Y", reply);
             SetState("talking");
             // Roughly reading time: 3 to 10 seconds.
@@ -202,6 +207,39 @@ class CharacterForm : Form
             SetState("idle");
         }
         finally { chat.SetBusy(false); }
+        if (deletes.Count > 0) await ConfirmDelete(deletes);
+    }
+
+    // Every delete is confirmed here; "No" is the default button.
+    async Task ConfirmDelete(List<string> deletes)
+    {
+        var text = "H.E.L.P.Y bo v Koš premaknil:\n\n" + string.Join("\n", deletes.Take(10)) + (deletes.Count > 10 ? "\n…" : "")
+            + "\n\nDatoteke lahko obnoviš iz Koša, dokler ga ne izprazniš."
+            + "\n\nZ izbiro »Da« potrjuješ, da brisanje izvajaš na lastno odgovornost. Razvijalci H.E.L.P.Y ne odgovarjajo za izgubljene ali poškodovane podatke.";
+        var answer = MessageBox.Show(chat.Visible ? (IWin32Window)chat : this, text, "Potrdi brisanje", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (answer == DialogResult.Yes) { Send("da"); return; }
+        try
+        {
+            await Task.Run(() => Post("/chat/cancel", new Dictionary<string, object> { { "conversationId", conversation } }));
+            chat.Append("H.E.L.P.Y", "Brisanje preklicano. Ničesar nisem izbrisal.");
+        }
+        catch (Exception error) { chat.Append("H.E.L.P.Y", error.Message); }
+    }
+
+    static List<string> PlannedDeletes(Dictionary<string, object> data)
+    {
+        var found = new List<string>();
+        object actions;
+        if (!data.TryGetValue("actions", out actions) || !(actions is System.Collections.IList)) return found;
+        foreach (var item in (System.Collections.IList)actions)
+        {
+            var action = item as Dictionary<string, object>;
+            object type, status, location;
+            if (action != null && action.TryGetValue("type", out type) && Convert.ToString(type) == "delete"
+                && action.TryGetValue("status", out status) && Convert.ToString(status) == "planned" && action.TryGetValue("location", out location))
+                found.Add(Convert.ToString(location));
+        }
+        return found;
     }
 
     async void ResetChat()
@@ -214,8 +252,8 @@ class CharacterForm : Form
         catch (Exception error) { chat.Append("H.E.L.P.Y", error.Message); }
     }
 
-    // Returns the reply text (or nothing for /chat/reset); throws with the backend's error message.
-    string Post(string route, Dictionary<string, object> body)
+    // Returns the backend's JSON answer; throws with the backend's error message.
+    Dictionary<string, object> Post(string route, Dictionary<string, object> body)
     {
         var json = new JavaScriptSerializer();
         var request = (HttpWebRequest)WebRequest.Create(baseUrl + route);
@@ -231,9 +269,7 @@ class CharacterForm : Form
             using (var response = request.GetResponse())
             using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
             {
-                var data = json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                object reply;
-                return data.TryGetValue("reply", out reply) ? Convert.ToString(reply) : "";
+                return json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd()) ?? new Dictionary<string, object>();
             }
         }
         catch (WebException error)

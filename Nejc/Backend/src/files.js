@@ -1,9 +1,9 @@
 import path from 'node:path';
-import { lstat, realpath, mkdir, open, opendir, readdir, rename } from 'node:fs/promises';
+import { lstat, realpath, mkdir, open, opendir, readdir, rename, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { launchDesktop, blockedApp } from './desktop.js';
 
-export const actionTypes = ['create_file', 'create_directory', 'create_directories', 'read_file', 'list_directory', 'open_directory', 'open_app', 'find', 'organize', 'delete', 'weather', 'wiki'];
+export const actionTypes = ['create_file', 'create_directory', 'create_directories', 'read_file', 'list_directory', 'open_directory', 'open_app', 'find', 'organize', 'delete', 'edit_file', 'weather', 'wiki'];
 // Answered from fixed web sources by the service, never by the file worker.
 export const onlineActionTypes = ['weather', 'wiki'];
 
@@ -63,7 +63,7 @@ export function validateAction(action) {
     }
     return { type: action.type, [field]: value.trim() };
   }
-  const allowed = { create_file: ['type', 'path', 'content', 'folder'], find: ['type', 'path', 'folder', 'name'], organize: ['type', 'path', 'folder', 'confirm'], create_directories: ['type', 'path', 'folder', 'paths'] }[action.type] ?? ['type', 'path', 'folder'];
+  const allowed = { create_file: ['type', 'path', 'content', 'folder'], find: ['type', 'path', 'folder', 'name'], organize: ['type', 'path', 'folder', 'confirm'], delete: ['type', 'path', 'folder', 'confirm'], edit_file: ['type', 'path', 'folder', 'append', 'remove'], create_directories: ['type', 'path', 'folder', 'paths'] }[action.type] ?? ['type', 'path', 'folder'];
   if (Object.keys(action).some(key => !allowed.includes(key))) throw new BuddyError('Neznano polje opravila.');
   const value = action.path;
   if (typeof value !== 'string' || !value || value.length > 220 || /[\\:\x00-\x1f<>"|?*]/u.test(value) || path.posix.isAbsolute(value)) {
@@ -81,7 +81,13 @@ export function validateAction(action) {
     throw new BuddyError('Vsebina mora biti besedilo do 32 KiB.');
   }
   if (action.folder !== undefined && (typeof action.folder !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/u.test(action.folder))) throw new BuddyError('Neveljavno ime dovoljene mape.');
-  if (action.type === 'organize' && action.confirm !== undefined && typeof action.confirm !== 'boolean') throw new BuddyError('confirm mora biti true ali false.');
+  if (['organize', 'delete'].includes(action.type) && action.confirm !== undefined && typeof action.confirm !== 'boolean') throw new BuddyError('confirm mora biti true ali false.');
+  if (action.type === 'edit_file') {
+    const texts = ['append', 'remove'].filter(key => action[key] !== undefined);
+    if (!texts.length || texts.some(key => typeof action[key] !== 'string' || !action[key] || action[key].length > 8000 || action[key].includes('\0'))) {
+      throw new BuddyError('Za urejanje navedi besedilo za dodajanje (append) ali odstranitev (remove), do 8000 znakov.');
+    }
+  }
   if (action.type === 'create_directories') {
     if (!Array.isArray(action.paths) || !action.paths.length || action.paths.length > 30) throw new BuddyError('Navedi od 1 do 30 map.');
     // Validate every full path up front, so one bad name creates nothing.
@@ -90,7 +96,8 @@ export function validateAction(action) {
   return {
     type: action.type, path: value, ...(action.folder === undefined ? {} : { folder: action.folder }),
     ...(action.type === 'create_file' ? { content: action.content } : {}), ...(action.type === 'find' ? { name: action.name.trim() } : {}),
-    ...(action.type === 'organize' && action.confirm === true ? { confirm: true } : {}), ...(action.type === 'create_directories' ? { paths: [...action.paths] } : {})
+    ...(['organize', 'delete'].includes(action.type) && action.confirm === true ? { confirm: true } : {}),
+    ...(action.type === 'edit_file' ? { ...(action.append !== undefined ? { append: action.append } : {}), ...(action.remove !== undefined ? { remove: action.remove } : {}) } : {}), ...(action.type === 'create_directories' ? { paths: [...action.paths] } : {})
   };
 }
 
@@ -111,7 +118,28 @@ export function recycleToBin(target) {
   });
 }
 
-export async function executeFileAction(root, rawAction, { launch = launchDesktop, blocked = [], recycle = recycleToBin } = {}) {
+// Scripts and programs are never edited: a changed script runs whatever was written into it.
+const scriptFile = /\.(bat|cmd|ps1|psm1|psd1|vbs|vbe|js|jse|wsf|wsh|hta|reg|lnk|url|exe|dll|msi|scr|com|cpl|inf)$/iu;
+
+// Reads a regular UTF-8 text file of at most 32 KiB.
+async function readText(target) {
+  const stat = await lstat(target);
+  if (stat.isSymbolicLink() || !stat.isFile() || (await realpath(target)).toLowerCase() !== target.toLowerCase()) throw new BuddyError('Preberem lahko samo navadno besedilno datoteko.');
+  const file = await open(target, 'r');
+  try {
+    if ((await file.stat()).size > 32768) throw new BuddyError('Datoteka je prevelika za branje (najvec 32 KiB).');
+    const buffer = Buffer.alloc(32769);
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > 32768) throw new BuddyError('Datoteka je prevelika za branje (najvec 32 KiB).');
+    let content;
+    try { content = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)); }
+    catch { throw new BuddyError('Datoteka ni besedilo UTF-8.'); }
+    if (content.includes('\0')) throw new BuddyError('Binarnih datotek ne berem.');
+    return content;
+  } finally { await file.close(); }
+}
+
+export async function executeFileAction(root, rawAction, { launch = launchDesktop, blocked = [], recycle = recycleToBin, backupDir = null } = {}) {
   const action = validateAction(rawAction);
   if (action.type === 'open_app') {
     const name = await launch(action);
@@ -138,7 +166,7 @@ export async function executeFileAction(root, rawAction, { launch = launchDeskto
     return { type: action.type, path: action.path, ...(action.folder === undefined ? {} : { folder: action.folder }), location: path.join(canonicalRoot, ...parts), created, createdNow, status: 'completed' };
   }
   if (action.type === 'delete' && !parts.length) throw new BuddyError('Navedi datoteko ali mapo za brisanje.');
-  const isFile = ['create_file', 'read_file', 'delete'].includes(action.type);
+  const isFile = ['create_file', 'read_file', 'delete', 'edit_file'].includes(action.type);
   // Only folders this call really made count as created by Buddy, never ones that already existed.
   const createdNow = [];
   const directories = isFile ? parts.slice(0, -1) : parts;
@@ -237,22 +265,33 @@ export async function executeFileAction(root, rawAction, { launch = launchDeskto
     }
     return { ...result, entries, truncated };
   }
-  if (action.type === 'read_file') {
-    const target = path.join(canonicalRoot, ...parts);
-    const stat = await lstat(target);
-    if (stat.isSymbolicLink() || !stat.isFile() || (await realpath(target)).toLowerCase() !== target.toLowerCase()) throw new BuddyError('Preberem lahko samo navadno besedilno datoteko.');
-    const file = await open(target, 'r');
-    try {
-      if ((await file.stat()).size > 32768) throw new BuddyError('Datoteka je prevelika za branje (najvec 32 KiB).');
-      const buffer = Buffer.alloc(32769);
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-      if (bytesRead > 32768) throw new BuddyError('Datoteka je prevelika za branje (najvec 32 KiB).');
-      let content;
-      try { content = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, bytesRead)); }
-      catch { throw new BuddyError('Datoteka ni besedilo UTF-8.'); }
-      if (content.includes('\0')) throw new BuddyError('Binarnih datotek ne berem.');
-      return { ...result, content };
-    } finally { await file.close(); }
+  if (action.type === 'read_file') return { ...result, content: await readText(target) };
+  if (action.type === 'edit_file') {
+    if (scriptFile.test(target)) throw new BuddyError('Skript in programov ne urejam.', 403);
+    const before = await readText(target);
+    let after = before;
+    if (action.remove !== undefined) {
+      // The text names a line: remove the one whole line that contains it (with its line break).
+      const lines = after.split(/(?<=\n)/u);
+      const hits = lines.filter(line => line.includes(action.remove));
+      if (hits.length > 1 && !action.remove.includes('\n')) throw new BuddyError(`Besedilo »${action.remove.slice(0, 80)}« je v več vrsticah (${hits.length}). Povej natančneje, katero naj odstranim.`, 409);
+      if (hits.length === 1) after = lines.filter(line => line !== hits[0]).join('');
+      else if (after.includes(action.remove)) after = after.replace(action.remove, '');
+      else throw new BuddyError(`Besedila »${action.remove.slice(0, 80)}« ni v datoteki.`, 404);
+    }
+    if (action.append !== undefined) {
+      const newline = after.includes('\r\n') ? '\r\n' : '\n';
+      after += (after && !after.endsWith('\n') ? newline : '') + action.append + newline;
+    }
+    if (Buffer.byteLength(after) > 32768) throw new BuddyError('Datoteka bi bila prevelika (najvec 32 KiB).');
+    let backup = null;
+    if (backupDir) {
+      await mkdir(backupDir, { recursive: true });
+      backup = path.join(backupDir, `${new Date().toISOString().replace(/[:.]/gu, '-')}-${path.basename(target)}`);
+      await writeFile(backup, before, 'utf8');
+    }
+    await writeFile(target, after, 'utf8');
+    return { ...result, backup };
   }
   if (action.type === 'create_file') {
     const target = path.join(canonicalRoot, ...parts);

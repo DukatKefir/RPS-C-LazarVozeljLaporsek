@@ -7,8 +7,8 @@ try {
     input += chunk;
     if (Buffer.byteLength(input) > 65536) throw new Error('Preveliko opravilo.');
   }
-  const { root, action, blocked } = JSON.parse(input);
-  const result = await executeFileAction(root, action, { blocked });
+  const { root, action, blocked, backupDir } = JSON.parse(input);
+  const result = await executeFileAction(root, action, { blocked, backupDir });
   process.stdout.write(JSON.stringify({ result }));
 } catch (error) {
   const missing = error.code === 'ENOENT';

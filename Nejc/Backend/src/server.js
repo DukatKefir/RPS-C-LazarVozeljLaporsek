@@ -34,11 +34,12 @@ export function createServer({ service, token }) {
       if (req.method === 'GET' && req.url === '/buddy') return send(200, service.state());
       if (req.method === 'GET' && req.url === '/capabilities') return send(200, service.capabilities());
       if (req.method === 'GET' && req.url === '/ai/status') return send(200, await service.aiStatus());
-      if (req.method === 'POST' && ['/chat', '/chat/reset', '/actions', '/buddy/events'].includes(req.url)) {
+      if (req.method === 'POST' && ['/chat', '/chat/reset', '/chat/cancel', '/actions', '/buddy/events'].includes(req.url)) {
         const body = await readJson(req);
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BuddyError('Telo mora biti objekt.');
         if (req.url === '/chat') return send(200, await service.chat(body.message, { conversationId: body.conversationId }));
         if (req.url === '/chat/reset') return send(200, service.resetChat(body.conversationId));
+        if (req.url === '/chat/cancel') return send(200, service.cancelPending(body.conversationId));
         if (req.url === '/actions') return send(200, await service.action(body));
         return send(200, service.event(body.event));
       }

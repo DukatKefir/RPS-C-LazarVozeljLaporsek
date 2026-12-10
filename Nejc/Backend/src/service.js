@@ -29,7 +29,7 @@ export async function protectedPaths(dataDir, env = process.env) {
   return result;
 }
 
-export function runWorker(root, action, blocked = []) {
+export function runWorker(root, action, blocked = [], backupDir = null) {
   return new Promise((resolve, reject) => {
     const script = fileURLToPath(new URL('./worker.js', import.meta.url));
     // Windows CMD receives a fixed command only. Paths/content from the request
@@ -57,7 +57,7 @@ export function runWorker(root, action, blocked = []) {
         resolve(parsed.result);
       } catch { reject(new BuddyError('Opravilo se ni pravilno zakljucilo.', 500)); }
     });
-    child.stdin.end(JSON.stringify({ root, action, blocked }));
+    child.stdin.end(JSON.stringify({ root, action, blocked, backupDir }));
   });
 }
 
@@ -91,7 +91,8 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
   const maxHistoryChars = historyChars ?? planMessage.historyChars ?? 24000;
   // Map order = least recently used first: { turns, at } per conversation.
   const conversations = new Map();
-  const pendingOrganize = new Map();
+  // Steps waiting for the user's "da" (tidy-up plans, deleting files Buddy did not create).
+  const pendingConfirm = new Map();
   function conversationKey(value = 'default') {
     if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/u.test(value)) throw new BuddyError('Neveljaven conversationId (1 do 64 crk, stevilk, _ ali -).');
     return value;
@@ -136,7 +137,9 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
         : `V ${location} ni datotek za pospravljanje.`;
       return `Pospravil sem ${location}: premaknjenih ${action.moves.length} datotek.\n${lines}${action.skipped ? `\nPreskočenih ${action.skipped} (ime že obstaja ali je datoteka v uporabi).` : ''}`;
     }
+    if (action.type === 'delete' && action.status === 'planned') return `Ali res premaknem v Koš: ${location}?${action.own ? '' : ' Te datoteke nisem ustvaril jaz.'} Napiši »da«.`;
     if (action.type === 'delete') return `Premaknil sem v Koš: ${location} (obnoviš ga lahko iz Koša).`;
+    if (action.type === 'edit_file') return `Posodobil sem ${location}.${action.backup ? ` Prejšnja različica je shranjena v ${action.backup}.` : ''}`;
     if (action.type === 'create_directories') return `Ustvarjene mape v ${location}:\n${action.created.map(created => `- ${created}`).join('\n')}`;
     if (action.type === 'open_directory') return `Poslana je zahteva za odpiranje mape ${location} v Raziskovalcu.`;
     if (action.type === 'read_file') return `Vsebina ${location}:\n${action.content}`;
@@ -156,7 +159,10 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
     if (!selectedRoot) throw new BuddyError('Ta mapa ni med dovoljenimi mapami.');
     if (action.type === 'delete') {
       const candidate = path.join(selectedRoot, ...action.path.split('/'));
-      if (!created.some(sameAs(candidate))) throw new BuddyError(`Brišem lahko samo datoteke in mape, ki sem jih ustvaril sam. ${candidate} ni med njimi.`, 403);
+      // Every delete waits for the user's own confirmation ("da" or the Yes button in Buddy.exe).
+      if (!action.confirm) {
+        return { type: 'delete', path: action.path, ...(action.folder ? { folder: action.folder } : {}), location: candidate, own: created.some(sameAs(candidate)), status: 'planned' };
+      }
     }
     const id = randomUUID();
     // Fail before mutation if the audit destination is unavailable.
@@ -165,7 +171,7 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
     try {
       result = isOnline
         ? { type: action.type, ...(action.type === 'weather' ? await web.weather(action.place) : await web.wiki(action.topic)), status: 'completed' }
-        : await runWorker(selectedRoot, action, locked);
+        : await runWorker(selectedRoot, action, locked, path.join(dataDir, 'backups'));
     }
     catch (error) {
       await audit({ id, type: action.type, status: 'failed' });
@@ -194,8 +200,15 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
       if (busy) throw new BuddyError('Pocakaj na zakljucek trenutnega opravila.', 409);
       const key = conversationKey(conversationId);
       conversations.delete(key);
-      pendingOrganize.delete(key);
+      pendingConfirm.delete(key);
       return { conversationId: key, status: 'cleared' };
+    },
+    // Drops a waiting delete or tidy-up plan without asking the model (the No button).
+    cancelPending(conversationId) {
+      const key = conversationKey(conversationId);
+      const had = pendingConfirm.delete(key);
+      if (had) remember(key, 'ne', 'Preklicano. Ničesar nisem izbrisal ali premaknil.');
+      return { conversationId: key, status: had ? 'cancelled' : 'nothing' };
     },
     event(event) {
       if (!['hover', 'leave'].includes(event)) throw new BuddyError('Dogodek mora biti hover ali leave.');
@@ -214,14 +227,19 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
       return exclusive(async () => {
         try {
           evict();
-          // A shown tidy-up plan runs only on an explicit yes as the very next message.
-          const pending = pendingOrganize.get(key);
-          pendingOrganize.delete(key);
+          // Shown plans run only on an explicit yes as the very next message.
+          const pending = pendingConfirm.get(key);
+          pendingConfirm.delete(key);
           if (pending && /^(da|ja|potrdi|potrjujem|izvedi|ok)\b/iu.test(message.trim())) {
-            const action = await execute({ ...pending, confirm: true });
-            const reply = actionReply(action);
+            const confirmed = [];
+            let stopped = null;
+            for (const step of pending) {
+              try { confirmed.push(await execute({ ...step, confirm: true })); } catch (error) { stopped = error; break; }
+            }
+            if (stopped && !confirmed.length) throw stopped;
+            const reply = confirmed.map(actionReply).join('\n\n') + (stopped ? `\n\nNaslednje opravilo ni uspelo: ${stopped.status ? stopped.message : 'notranja napaka'}.` : '');
             remember(key, message, reply);
-            return { reply, action, conversationId: key };
+            return { reply, action: confirmed.at(-1), actions: confirmed, conversationId: key };
           }
           const history = (conversations.get(key)?.turns ?? []).map(turn => ({ ...turn }));
           const plan = validatePlan(await planMessage(message, { history, folders: [...roots.keys()], folderPaths: Object.fromEntries(roots) }));
@@ -230,12 +248,13 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
           let failure = null;
           for (const planned of plan.actions) {
             // The model can only ask for a plan; moving needs the user's own confirmation above.
-            if (planned.type === 'organize') delete planned.confirm;
+            if (['organize', 'delete'].includes(planned.type)) delete planned.confirm;
             try { actions.push(await execute(planned)); } catch (error) { failure = error; break; }
           }
           if (failure && !actions.length) throw failure;
-          const tidy = actions.find(action => action.type === 'organize' && action.status === 'planned' && action.moves.length);
-          if (tidy) pendingOrganize.set(key, { type: 'organize', path: tidy.path, ...(tidy.folder ? { folder: tidy.folder } : {}) });
+          const waiting = actions.filter(action => action.status === 'planned' && (action.type === 'delete' || action.moves?.length))
+            .map(action => ({ type: action.type, path: action.path, ...(action.folder ? { folder: action.folder } : {}) }));
+          if (waiting.length) pendingConfirm.set(key, waiting);
           const reply = actions.length
             ? actions.map(actionReply).join('\n\n') + (failure ? `\n\nNaslednje opravilo ni uspelo: ${failure.status ? failure.message : 'notranja napaka'}. Ostala opravila niso bila izvedena.` : '')
             : plan.reply;

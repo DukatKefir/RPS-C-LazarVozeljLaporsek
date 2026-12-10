@@ -35,6 +35,41 @@ test('installed programs: Start menu names resolve; paths, shells, uninstallers 
   assert.deepEqual(validateAction({ type: 'open_app', app: ' Discord ' }), { type: 'open_app', app: 'Discord' });
 });
 
+test('edit_file appends and removes text with a backup; scripts and missing text are refused', async t => {
+  const { dir, service, root } = await fixture(t);
+  await writeFile(path.join(root, 'seznam.txt'), '- [ ] kruh\r\n- [ ] mleko\r\n');
+  const edited = await service.action({ type: 'edit_file', path: 'seznam.txt', append: '- [ ] jajca', remove: '- [ ] mleko' });
+  assert.equal(await readFile(path.join(root, 'seznam.txt'), 'utf8'), '- [ ] kruh\r\n- [ ] jajca\r\n');
+  assert.equal(await readFile(edited.backup, 'utf8'), '- [ ] kruh\r\n- [ ] mleko\r\n');
+  assert.ok(edited.backup.startsWith(path.join(dir, 'data', 'backups')));
+  await assert.rejects(service.action({ type: 'edit_file', path: 'seznam.txt', remove: 'ni tega' }), { status: 404 });
+  // A word removes its whole line; a word on several lines asks which one.
+  await writeFile(path.join(root, 'nakup.txt'), '- [ ] kruh\n- [ ] mleko\n- [ ] sir\n');
+  await service.action({ type: 'edit_file', path: 'nakup.txt', remove: 'mleko' });
+  assert.equal(await readFile(path.join(root, 'nakup.txt'), 'utf8'), '- [ ] kruh\n- [ ] sir\n');
+  await assert.rejects(service.action({ type: 'edit_file', path: 'nakup.txt', remove: '- [ ]' }), { status: 409 });
+  await writeFile(path.join(root, 'zagon.bat'), 'echo hi');
+  await assert.rejects(service.action({ type: 'edit_file', path: 'zagon.bat', append: 'del *' }), { status: 403 });
+  assert.throws(() => validateAction({ type: 'edit_file', path: 'a.txt' }), { status: 400 });
+  // A delete question waits for "da"; any other message cancels it.
+  const chatty = await createBuddyService({ workspace: root, dataDir: path.join(dir, 'data'), blocked: [], planner: async message => ({ reply: 'Ok', action: message.startsWith('Izbriši') ? { type: 'delete', path: 'seznam.txt' } : null }) });
+  assert.match((await chatty.chat('Izbriši seznam.txt')).reply, /Napiši »da«/u);
+  await chatty.chat('Kako si?');
+  assert.equal((await chatty.chat('da')).action, null);
+  await access(path.join(root, 'seznam.txt'));
+  // The No button cancels without asking the model; a later "da" then deletes nothing.
+  await chatty.chat('Izbriši seznam.txt');
+  assert.equal(chatty.cancelPending('default').status, 'cancelled');
+  assert.equal((await chatty.chat('da')).action, null);
+  await access(path.join(root, 'seznam.txt'));
+  // Even a file Buddy made itself is only planned until confirmed.
+  await chatty.action({ type: 'create_file', path: 'svoja.txt', content: 'x' });
+  const own = await chatty.action({ type: 'delete', path: 'svoja.txt' });
+  assert.equal(own.status, 'planned');
+  assert.equal(own.own, true);
+  await access(path.join(root, 'svoja.txt'));
+});
+
 test('one message can run several steps in order; a failure stops the rest and is reported', async t => {
   const steps = [
     { type: 'create_directory', path: 'Šola' },
@@ -52,16 +87,18 @@ test('one message can run several steps in order; a failure stops the rest and i
   assert.throws(() => validatePlan({ reply: '', actions: Array(6).fill({ type: 'open_app', app: 'Word' }) }), { status: 502 });
 });
 
-test('delete: only what Buddy created itself, never pre-existing files or folders', async t => {
+test('delete: always asks first, refuses non-empty folders, sends files to the Recycle Bin', async t => {
   const { service, root } = await fixture(t);
   await mkdir(path.join(root, 'obstojece'));
   await writeFile(path.join(root, 'obstojece', 'moje.txt'), 'uporabnikovo');
-  await assert.rejects(service.action({ type: 'delete', path: 'obstojece/moje.txt' }), { status: 403 });
-  await assert.rejects(service.action({ type: 'delete', path: 'obstojece' }), { status: 403 });
+  // Not created by Buddy: only a question, nothing moves until "da".
+  const asked = await service.action({ type: 'delete', path: 'obstojece/moje.txt' });
+  assert.equal(asked.status, 'planned');
+  assert.equal(await readFile(path.join(root, 'obstojece', 'moje.txt'), 'utf8'), 'uporabnikovo');
   // Buddy creates a file inside a folder that already existed: only the file becomes Buddy's.
   const made = await service.action({ type: 'create_file', path: 'obstojece/nova/buddy.txt', content: 'x' });
   assert.deepEqual(made.createdNow.map(item => path.relative(root, item)), [path.join('obstojece', 'nova'), path.join('obstojece', 'nova', 'buddy.txt')]);
-  await assert.rejects(service.action({ type: 'delete', path: 'obstojece/nova' }), { status: 409 });
+  await assert.rejects(service.action({ type: 'delete', path: 'obstojece/nova', confirm: true }), { status: 409 });
   // Real removal goes to the Recycle Bin; exercised directly with a stand-in to keep the test machine's bin clean.
   const recycled = [];
   const result = await executeFileAction(root, { type: 'delete', path: 'obstojece/nova/buddy.txt' }, { recycle: async target => { recycled.push(target); await rm(target); } });

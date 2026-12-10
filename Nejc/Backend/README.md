@@ -65,7 +65,8 @@ Z `/nov` začneš nov pogovor, z `/izhod` zapreš odjemalca. `npm run doctor` pr
 | `list_directory` | vrne največ 200 vnosov v mapi |
 | `read_file` | prebere besedilno datoteko UTF-8 do 32 KiB |
 | `open_app` | odpre katerikoli program iz menija Start (Steam, Word, Discord, Kalkulator …), brez argumentov |
-| `delete` | premakne v Koš datoteko ali prazno mapo, vendar samo tisto, ki jo je ustvaril H.E.L.P.Y |
+| `delete` | premakne v Koš datoteko ali prazno mapo, vedno šele po potrditvi |
+| `edit_file` | v obstoječo besedilno datoteko doda besedilo ali odstrani vrstico; prej shrani varnostno kopijo |
 | `find` | poišče mapo ali datoteko po delu imena in vrne do 20 točnih poti |
 | `weather` | samo spletna različica: trenutno vreme v kraju (Open-Meteo) |
 | `wiki` | samo spletna različica: povzetek s slovenske Wikipedije z virom |
@@ -76,7 +77,11 @@ Buddy opravi eno opravilo na sporočilo. Deluje v `workspace/` in dodatnih mapah
 
 **Programi:** seznam pride iz menija Start (`Get-StartApps`), zagon gre prek `shell:AppsFolder`, enako kot klik v meniju. Slovenska imena (kalkulator, beležnica, nastavitve …) se prevedejo; če ime ustreza več programom, H.E.L.P.Y vpraša, katerega. Nikoli ne zažene lupin in sistemskih orodij (Command Prompt, PowerShell, Terminal, urejevalnik registra), odstranjevalnikov in spletnih povezav, niti poljubne datoteke .exe iz map.
 
-**Brisanje:** H.E.L.P.Y si v `data/created.json` zapomni le poti, ki jih je res ustvaril sam (ne map, ki so že obstajale). Samo te lahko izbriše, in to v Koš, od koder jih obnoviš. Mapo izbriše le, če je prazna.
+**Brisanje:** vsako brisanje najprej vpraša. V oknu `Buddy.exe` se odpre okno »Potrdi brisanje« z izjavo, da uporabnik briše na lastno odgovornost in razvijalci ne odgovarjajo za izgubo podatkov (privzeti gumb je »Ne«); v terminalu potrdiš z »da«. Datoteke gredo v Koš, od koder jih obnoviš. Neprazne mape ne briše. Preklic brez klica modela: `POST /chat/cancel`. Zaklenjene mape (System32 …) ostanejo izključene.
+
+**Urejanje:** `edit_file` doda besedilo na konec datoteke (`append`) ali odstrani vrstico, ki vsebuje dano besedilo (`remove`); če ga vsebuje več vrstic, vpraša katero. Ureja le besedilne datoteke UTF-8 do 32 KiB, nikoli skript in programov (`.bat`, `.ps1`, `.vbs`, `.exe` …). Pred vsako spremembo shrani prejšnjo različico v `data/backups`.
+
+**Več opravil:** iz enega sporočila izvede do 5 opravil po vrsti (npr. mapa in datoteka v njej); prva napaka ustavi ostala.
 
 ### Organizator
 
