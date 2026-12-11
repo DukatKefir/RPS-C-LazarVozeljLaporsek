@@ -191,6 +191,11 @@ static class Setup
             {
                 Console.WriteLine("Posodabljam na " + choice.Latest.Sha.Substring(0, 7) + " (" + choice.Latest.Date + "): " + choice.Latest.Message);
                 GitHub.Apply(target, choice.Latest);
+                TuneOllama(target);
+                var env = Path.Combine(target, @"Backend\.env");
+                string keep;
+                // 2m was the old default; 30m keeps the model ready between messages.
+                if (Common.ReadEnv(env).TryGetValue("BUDDY_OLLAMA_KEEP_ALIVE", out keep) && keep == "2m") SetEnvValue(env, "BUDDY_OLLAMA_KEEP_ALIVE", "30m");
                 Register(target);
                 Console.WriteLine("Končano. Nastavitve in datoteke v workspace so ostale. H.E.L.P.Y zaženi znova.");
             }
@@ -219,7 +224,7 @@ static class Setup
 
         Console.WriteLine("[3/5] Preverjam Ollama ...");
         if (Common.FindOllama() == null) InstallOllama();
-        if (!Common.EnsureOllama()) Common.Fail("Ollama se ni zagnala. Zaženi jo ročno in ponovno zaženi namestitev.");
+        // setup-local starts Ollama itself, with the GPU settings it picks for this computer.
 
         Console.WriteLine("[4/5] Pripravljam model in nastavitve (prvi prenos modela traja nekaj minut) ...");
         var info = new ProcessStartInfo(node, "--env-file-if-exists=.env scripts/setup-local.js") { UseShellExecute = false, WorkingDirectory = Path.Combine(target, "Backend") };
@@ -230,6 +235,7 @@ static class Setup
             if (process.ExitCode != 0) Common.Fail("Priprava modela ni uspela. Preveri internet in ponovno zaženi namestitev.");
         }
 
+        TuneOllama(target);
         Console.WriteLine("[5/5] Bližnjice in vnos v Aplikacije ...");
         SetShortcuts(target, choice.Shortcuts);
         Register(target);
@@ -447,6 +453,21 @@ static class Setup
         }
     }
 
+    // Applies setup-local's GPU choice to the Ollama app the user starts too (user environment).
+    // Existing user values are kept.
+    static void TuneOllama(string target)
+    {
+        string choice;
+        var settings = new System.Collections.Generic.List<string[]> { new[] { "OLLAMA_FLASH_ATTENTION", "1" }, new[] { "OLLAMA_KV_CACHE_TYPE", "q8_0" } };
+        if (Common.ReadEnv(Path.Combine(target, @"Backend\.env")).TryGetValue("BUDDY_OLLAMA_VULKAN", out choice) && choice == "1")
+        {
+            settings.Add(new[] { "OLLAMA_VULKAN", "1" });
+            settings.Add(new[] { "OLLAMA_IGPU_ENABLE", "1" });
+        }
+        foreach (var pair in settings)
+            if (Environment.GetEnvironmentVariable(pair[0], EnvironmentVariableTarget.User) == null) Environment.SetEnvironmentVariable(pair[0], pair[1], EnvironmentVariableTarget.User);
+    }
+
     static void InstallOllama()
     {
         var winget = Common.FindOnPath("winget.exe");
@@ -476,7 +497,7 @@ static class SetupDialog
             y += height + 4;
             return item;
         };
-        label(installed ? "H.E.L.P.Y je že nameščen v " + target + ". Kaj želiš narediti?" : "Namestitev v " + target + ". Prenese Node.js 24 in Ollamo (če manjkata) ter model qwen3:8b (~5,2 GB).", 44);
+        label(installed ? "H.E.L.P.Y je že nameščen v " + target + ". Kaj želiš narediti?" : "Namestitev v " + target + ". Prenese Node.js 24 in Ollamo (če manjkata) ter model, izbran po zmogljivosti računalnika (do ~5,2 GB).", 44);
 
         RadioButton update = null, repair = null, modify = null, remove = null;
         if (installed)
@@ -512,7 +533,7 @@ static class SetupDialog
         CheckBox model = null;
         if (installed)
         {
-            model = new CheckBox { Text = "Pri odstranitvi izbriši tudi model qwen3:8b (sprosti ~5,2 GB)", Left = 16, Top = y, Width = 468, Checked = choice.RemoveModel };
+            model = new CheckBox { Text = "Pri odstranitvi izbriši tudi jezikovni model (sprosti do ~5,2 GB)", Left = 16, Top = y, Width = 468, Checked = choice.RemoveModel };
             form.Controls.Add(model);
             y += 30;
         }

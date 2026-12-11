@@ -203,6 +203,8 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
       pendingConfirm.delete(key);
       return { conversationId: key, status: 'cleared' };
     },
+    // Loads the model and the instructions ahead of the first message.
+    warm: () => planMessage.warm ? planMessage.warm({ folders: [...roots.keys()], folderPaths: Object.fromEntries(roots) }) : Promise.resolve(),
     // Drops a waiting delete or tidy-up plan without asking the model (the No button).
     cancelPending(conversationId) {
       const key = conversationKey(conversationId);

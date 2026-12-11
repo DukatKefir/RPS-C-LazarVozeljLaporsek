@@ -136,7 +136,19 @@ Največ RAM-a porabi lokalni model, ne backend. Izmerjeno na tem računalniku (m
 | `qwen3:4b`, kontekst 4096 | 2,97 GB |
 
 - `BUDDY_OLLAMA_NUM_CTX` določa kontekst (večji = daljši spomin in več RAM-a).
-- `BUDDY_OLLAMA_KEEP_ALIVE` določa, kako dolgo ostane model naložen po zadnjem sporočilu (privzeto `2m`, prej `5m`; `0` = takoj sprosti, a vsak odgovor traja dlje).
+- `BUDDY_OLLAMA_KEEP_ALIVE` določa, kako dolgo ostane model naložen po zadnjem sporočilu (privzeto `30m`; `0` = takoj sprosti, a vsak odgovor traja dlje).
+- **Prilagajanje računalniku:** `setup:local` (tudi installer ob namestitvi in popravilu) prebere RAM in grafične kartice ter v `.env` zapiše profil. Že izbranega modela ne zamenja.
+
+| Računalnik | Model | Kontekst | Model ostane naložen |
+| --- | --- | --- | --- |
+| ≥ 24 GB RAM | qwen3:8b | 8192 | 2 h |
+| 16–24 GB | qwen3:8b | 4096 | 2 h |
+| 14–16 GB | qwen3:8b | 4096 | 30 min |
+| 9–14 GB | qwen3:4b | 4096 | 30 min |
+| < 9 GB | qwen3:1.7b | 4096 | 10 min |
+
+  Grafična enota: NVIDIA uporabi Ollama sama (CUDA); za AMD Radeon in Intel Arc/Iris se vklopi Vulkan (`BUDDY_OLLAMA_VULKAN=1`); starejša Intel UHD grafika ostane izklopljena, ker je pogosto počasnejša od procesorja. Več RAM-a odgovorov ne pospeši, omogoči pa daljši spomin pogovora in daljše zadrževanje modela.
+- **Hitrost:** backend ob zagonu model naloži in obdela navodila (ogrevanje), zato je že prvi odgovor hiter. Ollama uporabi vgrajeno grafično enoto (npr. Intel Arc) prek Vulkan (`OLLAMA_VULKAN=1`, `OLLAMA_IGPU_ENABLE=1`); installer to nastavi kot uporabniški spremenljivki okolja. Izmerjeno na Intel Core Ultra 9 285H: prvi odgovor 5 s (prej 34 s), naslednji okoli 4 s; skupaj okoli 5 GB RAM-a. H.E.L.P.Y privzeto odgovarja kratko (1 do 3 stavke).
 - Ob zaustavitvi backenda (Ctrl+C) se model takoj sprosti iz pomnilnika.
 - Če Ollamo zažene `setup:local`, vklopi tudi `OLLAMA_FLASH_ATTENTION=1` in `OLLAMA_KV_CACHE_TYPE=q8_0`, kar dodatno zmanjša pomnilnik konteksta. Za samostojno aplikacijo Ollama ju lahko nastaviš v uporabniških okoljskih spremenljivkah Windows.
 - `npm start` zažene Node z manjšo kopico (`--max-old-space-size=64 --max-semi-space-size=1`); vsak delavec za opravila ima omejitev 32 MB.

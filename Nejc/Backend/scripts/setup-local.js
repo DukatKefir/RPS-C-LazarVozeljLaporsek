@@ -6,14 +6,20 @@ import { spawn, execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
 import { createLocalOllama } from '../src/ollama.js';
+import { chooseProfile, detectHardware } from '../src/hardware.js';
 
 const project = fileURLToPath(new URL('../', import.meta.url));
-const model = process.env.BUDDY_OLLAMA_MODEL || 'qwen3:8b';
+// Settings follow this computer's RAM and GPU; an already chosen model is kept.
+const hardware = detectHardware();
+const profile = chooseProfile(hardware);
+const model = process.env.BUDDY_OLLAMA_MODEL || profile.model;
 const ollamaUrl = process.env.BUDDY_OLLAMA_URL || 'http://127.0.0.1:11434';
 const local = createLocalOllama({ model, ollamaUrl });
 // Flash attention + 8-bit KV cache roughly halve the context memory of the
 // model server; the user's own values win if already set.
-const env = { OLLAMA_FLASH_ATTENTION: '1', OLLAMA_KV_CACHE_TYPE: 'q8_0', ...process.env, OLLAMA_HOST: new URL(ollamaUrl).host, OLLAMA_NO_CLOUD: '1' };
+// Vulkan + iGPU let Ollama use an AMD or Intel Arc/Iris GPU, several times faster than the CPU.
+const gpuFlag = profile.vulkan ? '1' : '0';
+const env = { OLLAMA_FLASH_ATTENTION: '1', OLLAMA_KV_CACHE_TYPE: 'q8_0', OLLAMA_VULKAN: gpuFlag, OLLAMA_IGPU_ENABLE: gpuFlag, ...process.env, OLLAMA_HOST: new URL(ollamaUrl).host, OLLAMA_NO_CLOUD: '1' };
 
 async function findOllama() {
   const candidates = process.platform === 'win32' ? [
@@ -58,6 +64,8 @@ try {
     for (let attempt = 0; attempt < 30 && !await isRunning(); attempt++) await setTimeout(1000);
     if (!await isRunning()) throw new Error('Ollama se ni zagnala. Preveri namestitev in vrata 11434.');
   }
+  console.log(`Racunalnik: ${hardware.ramGB} GB RAM, graficna: ${hardware.gpus.join(', ') || 'ni zaznana'}.`);
+  console.log(`Izbrano: model ${model}, kontekst ${profile.numCtx}, model ostane nalozen ${profile.keepAlive}, pospesevanje: ${profile.gpu === 'nvidia' ? 'NVIDIA (CUDA)' : profile.vulkan ? 'graficna prek Vulkan' : 'procesor'}.`);
   console.log(`Pripravljam lokalni model ${model}. Prvi prenos potrebuje internet in lahko traja nekaj minut.`);
   await new Promise((resolve, reject) => {
     const pull = spawn(executable, ['pull', model], { env, windowsHide: true, stdio: 'inherit', shell: false });
@@ -74,7 +82,10 @@ try {
     BUDDY_AI_PROVIDER: 'ollama', BUDDY_OLLAMA_MODEL: model, BUDDY_OLLAMA_URL: ollamaUrl,
     BUDDY_TOKEN: process.env.BUDDY_TOKEN || randomBytes(32).toString('hex'),
     BUDDY_FOLDERS: `'${JSON.stringify(folders).replaceAll("'", '\\u0027')}'`,
-    BUDDY_ONLINE: process.env.BUDDY_ONLINE === '1' ? '1' : '0'
+    BUDDY_ONLINE: process.env.BUDDY_ONLINE === '1' ? '1' : '0',
+    BUDDY_OLLAMA_NUM_CTX: String(profile.numCtx),
+    BUDDY_OLLAMA_KEEP_ALIVE: profile.keepAlive,
+    BUDDY_OLLAMA_VULKAN: gpuFlag
   };
   for (const [key, value] of Object.entries(settings)) {
     const pattern = new RegExp(`^${key}=.*$`, 'mu');

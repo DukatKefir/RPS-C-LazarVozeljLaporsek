@@ -17,7 +17,7 @@ try {
     ollamaUrl: process.env.BUDDY_OLLAMA_URL || 'http://127.0.0.1:11434',
     model: process.env.BUDDY_OLLAMA_MODEL || 'qwen3:8b',
     numCtx: Number(process.env.BUDDY_OLLAMA_NUM_CTX || 4096),
-    keepAlive: process.env.BUDDY_OLLAMA_KEEP_ALIVE || '2m',
+    keepAlive: process.env.BUDDY_OLLAMA_KEEP_ALIVE || '30m',
     // Off unless the user chose the online version in the installer.
     online: process.env.BUDDY_ONLINE === '1'
   });
@@ -26,6 +26,8 @@ try {
   server.listen(port, '127.0.0.1', () => {
     console.log(`Desktop Buddy backend: http://127.0.0.1:${port}`);
     if (!process.env.BUDDY_TOKEN) console.log(`Zacasni lokalni zeton: ${token}`);
+    const started = Date.now();
+    service.warm().then(() => console.log(`Model je pripravljen (${Math.round((Date.now() - started) / 1000)} s).`), () => console.log('Ogrevanje modela ni uspelo; prvi odgovor bo pocasnejsi.'));
   });
   let stopping = false;
   const stop = () => {

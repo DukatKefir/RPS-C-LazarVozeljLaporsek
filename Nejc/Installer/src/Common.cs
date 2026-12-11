@@ -128,7 +128,7 @@ static class Common
     }
 
     // Starts the local model server without cloud features when it is not already running.
-    public static bool EnsureOllama()
+    public static bool EnsureOllama(bool vulkan)
     {
         if (HttpStatus(OllamaUrl + "/api/version", null) == 200) return true;
         var exe = FindOllama();
@@ -137,6 +137,9 @@ static class Common
         info.EnvironmentVariables["OLLAMA_NO_CLOUD"] = "1";
         info.EnvironmentVariables["OLLAMA_FLASH_ATTENTION"] = "1";
         info.EnvironmentVariables["OLLAMA_KV_CACHE_TYPE"] = "q8_0";
+        // Vulkan (AMD, Intel Arc/Iris) only where setup-local chose it for this computer's GPU.
+        info.EnvironmentVariables["OLLAMA_VULKAN"] = vulkan ? "1" : "0";
+        info.EnvironmentVariables["OLLAMA_IGPU_ENABLE"] = vulkan ? "1" : "0";
         Process.Start(info);
         for (int i = 0; i < 30; i++)
         {

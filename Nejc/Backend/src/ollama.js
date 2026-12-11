@@ -2,7 +2,7 @@ import { BuddyError } from './files.js';
 
 // RAM: the KV cache grows linearly with num_ctx, and keep_alive decides how long
 // the model weights stay loaded after the last message.
-export function createLocalOllama({ ollamaUrl = 'http://127.0.0.1:11434', model = 'qwen3:8b', numCtx = 4096, keepAlive = '2m', fetchImpl = fetch } = {}) {
+export function createLocalOllama({ ollamaUrl = 'http://127.0.0.1:11434', model = 'qwen3:8b', numCtx = 4096, keepAlive = '30m', fetchImpl = fetch } = {}) {
   if (!Number.isInteger(numCtx) || numCtx < 2048 || numCtx > 32768) throw new BuddyError('BUDDY_OLLAMA_NUM_CTX mora biti celo stevilo med 2048 in 32768.');
   if (typeof keepAlive !== 'string' || !/^(?:0|-1|[1-9]\d{0,3}[smh])$/u.test(keepAlive)) throw new BuddyError('BUDDY_OLLAMA_KEEP_ALIVE mora biti npr. 30s, 2m, 1h, 0 ali -1.');
   const url = new URL(ollamaUrl);

@@ -38,9 +38,9 @@ static class BuddyStart
             if (!File.Exists(Path.Combine(root, @"Assets\idle.png"))) Common.Fail("Manjka slika lika Assets\\idle.png. Ponovno zaženi DesktopBuddySetup.exe.");
             var node = Common.FindNode(root);
             if (node == null) Common.Fail("Node.js 24 ni najden. Ponovno zaženi DesktopBuddySetup.exe.");
-            if (!Common.EnsureOllama()) Common.Fail("Ollama ni nameščena ali se ni zagnala. Ponovno zaženi DesktopBuddySetup.exe.");
-
             var env = Common.ReadEnv(envFile);
+            string vulkan;
+            if (!Common.EnsureOllama(env.TryGetValue("BUDDY_OLLAMA_VULKAN", out vulkan) && vulkan == "1")) Common.Fail("Ollama ni nameščena ali se ni zagnala. Ponovno zaženi DesktopBuddySetup.exe.");
             string token, port;
             if (!env.TryGetValue("BUDDY_TOKEN", out token) || token.Length < 32) Common.Fail("V Backend\\.env manjka BUDDY_TOKEN. Ponovno zaženi DesktopBuddySetup.exe.");
             if (!env.TryGetValue("BUDDY_PORT", out port) || port.Length == 0) port = "43123";

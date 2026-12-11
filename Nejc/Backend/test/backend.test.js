@@ -108,6 +108,15 @@ test('delete: always asks first, refuses non-empty folders, sends files to the R
   assert.equal(await readFile(path.join(root, 'obstojece', 'moje.txt'), 'utf8'), 'uporabnikovo');
 });
 
+test('hardware profile adapts model, memory and GPU use to the computer', async () => {
+  const { chooseProfile } = await import('../src/hardware.js');
+  assert.deepEqual(chooseProfile({ ramGB: 31.5, gpus: ['Intel(R) Arc(TM) 140T GPU (16GB)'] }), { model: 'qwen3:8b', numCtx: 8192, keepAlive: '2h', vulkan: true, gpu: 'vulkan' });
+  assert.deepEqual(chooseProfile({ ramGB: 16, gpus: ['NVIDIA GeForce RTX 4060', 'Intel(R) UHD Graphics'] }), { model: 'qwen3:8b', numCtx: 4096, keepAlive: '2h', vulkan: false, gpu: 'nvidia' });
+  assert.deepEqual(chooseProfile({ ramGB: 12, gpus: ['AMD Radeon(TM) Graphics'] }), { model: 'qwen3:4b', numCtx: 4096, keepAlive: '30m', vulkan: true, gpu: 'vulkan' });
+  assert.deepEqual(chooseProfile({ ramGB: 8, gpus: ['Intel(R) UHD Graphics 620'] }), { model: 'qwen3:1.7b', numCtx: 4096, keepAlive: '10m', vulkan: false, gpu: 'cpu' });
+  assert.equal(chooseProfile({ ramGB: 32 }).gpu, 'cpu');
+});
+
 function fakeWeb(handler) {
   const calls = [];
   return { calls, client: createOnline({ fetchImpl: async (url, options) => { calls.push(String(url)); assert.match(options.headers['User-Agent'], /^HELPY-DesktopBuddy/u); return handler(new URL(url)); } }) };
@@ -376,7 +385,12 @@ test('memory: model context and keep_alive are bounded and the model can be unlo
   const planner = createPlanner({ provider: 'ollama', model: 'test', fetchImpl });
   await planner('Živjo');
   assert.equal(bodies['/api/chat'].options.num_ctx, 4096);
-  assert.equal(bodies['/api/chat'].keep_alive, '2m');
+  assert.equal(bodies['/api/chat'].keep_alive, '30m');
+  // Warm-up sends the very same instructions, so Ollama can reuse them for the first real message.
+  const chatSystem = bodies['/api/chat'].messages[0].content;
+  await planner.warm();
+  assert.equal(bodies['/api/chat'].messages[0].content, chatSystem);
+  assert.equal(bodies['/api/chat'].options.num_predict, 1);
   assert.equal(planner.historyChars, (4096 - 2048) * 3);
   await planner.unload();
   assert.deepEqual(bodies['/api/generate'], { model: 'test', keep_alive: 0 });
