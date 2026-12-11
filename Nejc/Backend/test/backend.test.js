@@ -330,10 +330,11 @@ test('model actions are validated before execution and busy state rejects concur
 });
 
 test('valid AI plan executes the worker and reports actual completion', async t => {
-  const { service, root } = await fixture(t, { planner: async () => ({ reply: 'Pripravljam.', action: { type: 'create_file', path: 'ai/pozdrav.txt', content: 'Živjo iz modela' } }) });
-  const result = await service.chat('Ustvari pozdrav');
+  const { service, root } = await fixture(t, { planner: async () => ({ reply: 'Pozdrav je kratko sporočilo.', action: { type: 'create_file', path: 'ai/pozdrav.txt', content: 'Živjo iz modela' } }) });
+  const result = await service.chat('Ustvari pozdrav in mi razloži, kaj je pozdrav');
   assert.equal(result.action.status, 'completed');
-  assert.equal(result.reply.toLowerCase(), `Ustvarjeno: ${path.join(root, 'ai', 'pozdrav.txt')}`.toLowerCase());
+  // The step's result comes first, then the model's own explanation.
+  assert.equal(result.reply.toLowerCase(), `Ustvarjeno: ${path.join(root, 'ai', 'pozdrav.txt')}\n\nPozdrav je kratko sporočilo.`.toLowerCase());
   assert.equal(await readFile(path.join(root, 'ai/pozdrav.txt'), 'utf8'), 'Živjo iz modela');
 });
 

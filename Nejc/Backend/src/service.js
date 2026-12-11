@@ -257,9 +257,12 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
           const waiting = actions.filter(action => action.status === 'planned' && (action.type === 'delete' || action.moves?.length))
             .map(action => ({ type: action.type, path: action.path, ...(action.folder ? { folder: action.folder } : {}) }));
           if (waiting.length) pendingConfirm.set(key, waiting);
-          const reply = actions.length
-            ? actions.map(actionReply).join('\n\n') + (failure ? `\n\nNaslednje opravilo ni uspelo: ${failure.status ? failure.message : 'notranja napaka'}. Ostala opravila niso bila izvedena.` : '')
-            : plan.reply;
+          // Results of the steps first, then the model's own answer or explanation, so neither is lost.
+          const reply = [
+            ...actions.map(actionReply),
+            failure ? `Naslednje opravilo ni uspelo: ${failure.status ? failure.message : 'notranja napaka'}. Ostala opravila niso bila izvedena.` : '',
+            plan.reply.trim()
+          ].filter(Boolean).join('\n\n');
           remember(key, message, reply);
           return { reply, action: actions.at(-1) ?? null, actions, conversationId: key };
         } catch (error) {
