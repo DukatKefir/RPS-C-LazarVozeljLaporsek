@@ -58,7 +58,8 @@ try {
   const executable = await findOllama();
   if (!await isRunning()) {
     console.log('Zaganjam lokalni modelni streznik brez oblacnih funkcij ...');
-    const server = spawn(executable, ['serve'], { env, detached: true, windowsHide: true, stdio: 'ignore' });
+    // Started from the home folder: a server running in Backend would keep that folder locked (uninstall could not remove it).
+    const server = spawn(executable, ['serve'], { env, cwd: os.homedir(), detached: true, windowsHide: true, stdio: 'ignore' });
     server.on('error', error => console.error(error.message));
     server.unref();
     for (let attempt = 0; attempt < 30 && !await isRunning(); attempt++) await setTimeout(1000);

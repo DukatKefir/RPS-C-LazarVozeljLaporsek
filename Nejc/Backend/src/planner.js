@@ -54,7 +54,8 @@ export function validatePlan(plan) {
   const list = Object.hasOwn(plan, 'actions') ? plan.actions : Object.hasOwn(plan, 'action') ? (plan.action === null ? [] : [plan.action]) : null;
   if (!Array.isArray(list) || list.length > maxActions) throw new BuddyError('Model je vrnil neveljaven odgovor.', 502);
   try {
-    const actions = list.map(validateAction);
+    // The same step twice (e.g. opening one program two times) runs once.
+    const actions = list.map(validateAction).filter((action, index, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(action)) === index);
     return { reply: plan.reply, actions, action: actions.at(-1) ?? null };
   } catch { throw new BuddyError('Model je predlagal nedovoljeno opravilo ali pot.', 502); }
 }

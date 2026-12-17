@@ -139,6 +139,7 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
     }
     if (action.type === 'delete' && action.status === 'planned') return `Ali res premaknem v Koš: ${location}?${action.own ? '' : ' Te datoteke nisem ustvaril jaz.'} Napiši »da«.`;
     if (action.type === 'delete') return `Premaknil sem v Koš: ${location} (obnoviš ga lahko iz Koša).`;
+    if (action.type === 'edit_file' && action.status === 'planned') return `Datoteke ${location} nisem ustvaril jaz. Ali jo res spremenim (${action.append ? `dodam »${action.append.slice(0, 60)}«` : ''}${action.append && action.remove ? ', ' : ''}${action.remove ? `odstranim »${action.remove.slice(0, 60)}«` : ''})? Napiši »da«. Prejšnja različica se shrani.`;
     if (action.type === 'edit_file') return `Posodobil sem ${location}.${action.backup ? ` Prejšnja različica je shranjena v ${action.backup}.` : ''}`;
     if (action.type === 'create_directories') return `Ustvarjene mape v ${location}:\n${action.created.map(created => `- ${created}`).join('\n')}`;
     if (action.type === 'open_directory') return `Poslana je zahteva za odpiranje mape ${location} v Raziskovalcu.`;
@@ -157,16 +158,16 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
     if (isOnline && !web) throw new BuddyError('Spletni dostop je izklopljen. Vklopiš ga z DesktopBuddySetup.exe (Spremeni namestitev).', 403);
     const selectedRoot = roots.get(action.folder ?? 'workspace');
     if (!selectedRoot) throw new BuddyError('Ta mapa ni med dovoljenimi mapami.');
-    if (action.type === 'delete') {
-      const candidate = path.join(selectedRoot, ...action.path.split('/'));
-      // Every delete waits for the user's own confirmation ("da" or the Yes button in Buddy.exe).
-      if (!action.confirm) {
-        return { type: 'delete', path: action.path, ...(action.folder ? { folder: action.folder } : {}), location: candidate, own: created.some(sameAs(candidate)), status: 'planned' };
-      }
+    const candidate = ['delete', 'edit_file'].includes(action.type) ? path.join(selectedRoot, ...action.path.split('/')) : null;
+    // Every delete, and every edit of a file Buddy did not create, waits for the user's own
+    // confirmation ("da" or the Yes button in Buddy.exe), so text from a file or a web page cannot do it alone.
+    const own = candidate !== null && created.some(sameAs(candidate));
+    if (candidate && !action.confirm && (action.type === 'delete' || !own)) {
+      return { ...action, location: candidate, own, status: 'planned' };
     }
     const id = randomUUID();
-    // Fail before mutation if the audit destination is unavailable.
-    await audit({ id, type: action.type, status: 'started' });
+    // Fail before mutation if the audit destination is unavailable. Deletes and edits also log their target.
+    await audit({ id, type: action.type, status: 'started', ...(candidate ? { target: candidate } : {}) });
     let result;
     try {
       result = isOnline
@@ -232,7 +233,8 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
           // Shown plans run only on an explicit yes as the very next message.
           const pending = pendingConfirm.get(key);
           pendingConfirm.delete(key);
-          if (pending && /^(da|ja|potrdi|potrjujem|izvedi|ok)\b/iu.test(message.trim())) {
+          // Only a bare yes counts ("Ja, ampak ne briši" does not).
+          if (pending && /^(da|ja|potrdi|potrjujem|izvedi|ok)[.!]?$/iu.test(message.trim())) {
             const confirmed = [];
             let stopped = null;
             for (const step of pending) {
@@ -250,12 +252,12 @@ export async function createBuddyService({ workspace, dataDir, planner, folders 
           let failure = null;
           for (const planned of plan.actions) {
             // The model can only ask for a plan; moving needs the user's own confirmation above.
-            if (['organize', 'delete'].includes(planned.type)) delete planned.confirm;
+            if (['organize', 'delete', 'edit_file'].includes(planned.type)) delete planned.confirm;
             try { actions.push(await execute(planned)); } catch (error) { failure = error; break; }
           }
           if (failure && !actions.length) throw failure;
-          const waiting = actions.filter(action => action.status === 'planned' && (action.type === 'delete' || action.moves?.length))
-            .map(action => ({ type: action.type, path: action.path, ...(action.folder ? { folder: action.folder } : {}) }));
+          const waiting = actions.filter(action => action.status === 'planned' && (action.type !== 'organize' || action.moves?.length))
+            .map(action => ({ type: action.type, path: action.path, ...(action.folder ? { folder: action.folder } : {}), ...(action.append !== undefined ? { append: action.append } : {}), ...(action.remove !== undefined ? { remove: action.remove } : {}) }));
           if (waiting.length) pendingConfirm.set(key, waiting);
           // Results of the steps first, then the model's own answer or explanation, so neither is lost.
           const reply = [

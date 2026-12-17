@@ -133,7 +133,8 @@ static class Common
         if (HttpStatus(OllamaUrl + "/api/version", null) == 200) return true;
         var exe = FindOllama();
         if (exe == null) return false;
-        var info = new ProcessStartInfo(exe, "serve") { UseShellExecute = false, CreateNoWindow = true };
+        // Its own folder as working directory, so the long-running server never locks a H.E.L.P.Y folder.
+        var info = new ProcessStartInfo(exe, "serve") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(Path.GetFullPath(exe)) };
         info.EnvironmentVariables["OLLAMA_NO_CLOUD"] = "1";
         info.EnvironmentVariables["OLLAMA_FLASH_ATTENTION"] = "1";
         info.EnvironmentVariables["OLLAMA_KV_CACHE_TYPE"] = "q8_0";

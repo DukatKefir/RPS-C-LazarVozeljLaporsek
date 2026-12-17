@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { lstat, realpath, mkdir, open, opendir, readdir, rename, writeFile } from 'node:fs/promises';
+import { lstat, realpath, mkdir, open, opendir, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { launchDesktop, blockedApp } from './desktop.js';
 
@@ -63,7 +63,7 @@ export function validateAction(action) {
     }
     return { type: action.type, [field]: value.trim() };
   }
-  const allowed = { create_file: ['type', 'path', 'content', 'folder'], find: ['type', 'path', 'folder', 'name'], organize: ['type', 'path', 'folder', 'confirm'], delete: ['type', 'path', 'folder', 'confirm'], edit_file: ['type', 'path', 'folder', 'append', 'remove'], create_directories: ['type', 'path', 'folder', 'paths'] }[action.type] ?? ['type', 'path', 'folder'];
+  const allowed = { create_file: ['type', 'path', 'content', 'folder'], find: ['type', 'path', 'folder', 'name'], organize: ['type', 'path', 'folder', 'confirm'], delete: ['type', 'path', 'folder', 'confirm'], edit_file: ['type', 'path', 'folder', 'append', 'remove', 'confirm'], create_directories: ['type', 'path', 'folder', 'paths'] }[action.type] ?? ['type', 'path', 'folder'];
   if (Object.keys(action).some(key => !allowed.includes(key))) throw new BuddyError('Neznano polje opravila.');
   const value = action.path;
   if (typeof value !== 'string' || !value || value.length > 220 || /[\\:\x00-\x1f<>"|?*]/u.test(value) || path.posix.isAbsolute(value)) {
@@ -77,11 +77,13 @@ export function validateAction(action) {
   if (!rootPath && parts.some(part => !part || part === '.' || part === '..' || /[. ]$/u.test(part) || /^(con|prn|aux|nul|conin\$|conout\$|clock\$|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/iu.test(part))) {
     throw new BuddyError('Pot vsebuje nedovoljeno ime ali prehod v nadrejeno mapo.');
   }
+  // A new script next to the user's files could run whatever an injected text wrote into it; refuse before any folder is made.
+  if (action.type === 'create_file' && scriptFile.test(value)) throw new BuddyError('Skript in programov (.bat, .ps1, .vbs, .exe …) ne ustvarjam.', 403);
   if (action.type === 'create_file' && (typeof action.content !== 'string' || Buffer.byteLength(action.content) > 32768)) {
     throw new BuddyError('Vsebina mora biti besedilo do 32 KiB.');
   }
   if (action.folder !== undefined && (typeof action.folder !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/u.test(action.folder))) throw new BuddyError('Neveljavno ime dovoljene mape.');
-  if (['organize', 'delete'].includes(action.type) && action.confirm !== undefined && typeof action.confirm !== 'boolean') throw new BuddyError('confirm mora biti true ali false.');
+  if (['organize', 'delete', 'edit_file'].includes(action.type) && action.confirm !== undefined && typeof action.confirm !== 'boolean') throw new BuddyError('confirm mora biti true ali false.');
   if (action.type === 'edit_file') {
     const texts = ['append', 'remove'].filter(key => action[key] !== undefined);
     if (!texts.length || texts.some(key => typeof action[key] !== 'string' || !action[key] || action[key].length > 8000 || action[key].includes('\0'))) {
@@ -96,7 +98,7 @@ export function validateAction(action) {
   return {
     type: action.type, path: value, ...(action.folder === undefined ? {} : { folder: action.folder }),
     ...(action.type === 'create_file' ? { content: action.content } : {}), ...(action.type === 'find' ? { name: action.name.trim() } : {}),
-    ...(['organize', 'delete'].includes(action.type) && action.confirm === true ? { confirm: true } : {}),
+    ...(['organize', 'delete', 'edit_file'].includes(action.type) && action.confirm === true ? { confirm: true } : {}),
     ...(action.type === 'edit_file' ? { ...(action.append !== undefined ? { append: action.append } : {}), ...(action.remove !== undefined ? { remove: action.remove } : {}) } : {}), ...(action.type === 'create_directories' ? { paths: [...action.paths] } : {})
   };
 }
@@ -289,6 +291,9 @@ export async function executeFileAction(root, rawAction, { launch = launchDeskto
       await mkdir(backupDir, { recursive: true });
       backup = path.join(backupDir, `${new Date().toISOString().replace(/[:.]/gu, '-')}-${path.basename(target)}`);
       await writeFile(backup, before, 'utf8');
+      // Backups hold copies of user files: keep only the newest 50.
+      const old = (await readdir(backupDir)).sort().slice(0, -50);
+      for (const name of old) await rm(path.join(backupDir, name), { force: true });
     }
     await writeFile(target, after, 'utf8');
     return { ...result, backup };

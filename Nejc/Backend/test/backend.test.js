@@ -38,18 +38,20 @@ test('installed programs: Start menu names resolve; paths, shells, uninstallers 
 test('edit_file appends and removes text with a backup; scripts and missing text are refused', async t => {
   const { dir, service, root } = await fixture(t);
   await writeFile(path.join(root, 'seznam.txt'), '- [ ] kruh\r\n- [ ] mleko\r\n');
-  const edited = await service.action({ type: 'edit_file', path: 'seznam.txt', append: '- [ ] jajca', remove: '- [ ] mleko' });
+  assert.equal((await service.action({ type: 'edit_file', path: 'seznam.txt', append: 'x' })).status, 'planned');
+  assert.equal(await readFile(path.join(root, 'seznam.txt'), 'utf8'), '- [ ] kruh\r\n- [ ] mleko\r\n');
+  const edited = await service.action({ type: 'edit_file', path: 'seznam.txt', append: '- [ ] jajca', remove: '- [ ] mleko', confirm: true });
   assert.equal(await readFile(path.join(root, 'seznam.txt'), 'utf8'), '- [ ] kruh\r\n- [ ] jajca\r\n');
   assert.equal(await readFile(edited.backup, 'utf8'), '- [ ] kruh\r\n- [ ] mleko\r\n');
   assert.ok(edited.backup.startsWith(path.join(dir, 'data', 'backups')));
-  await assert.rejects(service.action({ type: 'edit_file', path: 'seznam.txt', remove: 'ni tega' }), { status: 404 });
+  await assert.rejects(service.action({ type: 'edit_file', path: 'seznam.txt', remove: 'ni tega', confirm: true }), { status: 404 });
   // A word removes its whole line; a word on several lines asks which one.
   await writeFile(path.join(root, 'nakup.txt'), '- [ ] kruh\n- [ ] mleko\n- [ ] sir\n');
-  await service.action({ type: 'edit_file', path: 'nakup.txt', remove: 'mleko' });
+  await service.action({ type: 'edit_file', path: 'nakup.txt', remove: 'mleko', confirm: true });
   assert.equal(await readFile(path.join(root, 'nakup.txt'), 'utf8'), '- [ ] kruh\n- [ ] sir\n');
-  await assert.rejects(service.action({ type: 'edit_file', path: 'nakup.txt', remove: '- [ ]' }), { status: 409 });
+  await assert.rejects(service.action({ type: 'edit_file', path: 'nakup.txt', remove: '- [ ]', confirm: true }), { status: 409 });
   await writeFile(path.join(root, 'zagon.bat'), 'echo hi');
-  await assert.rejects(service.action({ type: 'edit_file', path: 'zagon.bat', append: 'del *' }), { status: 403 });
+  await assert.rejects(service.action({ type: 'edit_file', path: 'zagon.bat', append: 'del *', confirm: true }), { status: 403 });
   assert.throws(() => validateAction({ type: 'edit_file', path: 'a.txt' }), { status: 400 });
   // A delete question waits for "da"; any other message cancels it.
   const chatty = await createBuddyService({ workspace: root, dataDir: path.join(dir, 'data'), blocked: [], planner: async message => ({ reply: 'Ok', action: message.startsWith('Izbriši') ? { type: 'delete', path: 'seznam.txt' } : null }) });
@@ -70,6 +72,28 @@ test('edit_file appends and removes text with a backup; scripts and missing text
   await access(path.join(root, 'svoja.txt'));
 });
 
+test('security: only a bare yes confirms, scripts are never created, own files edit freely, backups are capped, targets are logged', async t => {
+  const { dir, service, root } = await fixture(t, { planner: async message => ({ reply: '', action: message.startsWith('Izbriši') ? { type: 'delete', path: 'x.txt' } : null }) });
+  await writeFile(path.join(root, 'x.txt'), 'x');
+  await service.chat('Izbriši x.txt');
+  assert.equal((await service.chat('Ja, ampak ne briši')).action, null);
+  await service.chat('Izbriši x.txt');
+  assert.equal((await service.chat('Daš mi minuto?')).action, null);
+  await access(path.join(root, 'x.txt'));
+  for (const name of ['zagon.bat', 'skripta.ps1', 'a/b/virus.exe', 'povezava.lnk']) {
+    await assert.rejects(service.action({ type: 'create_file', path: name, content: 'x' }), { status: 403 }, name);
+  }
+  await assert.rejects(access(path.join(root, 'a')), { code: 'ENOENT' });
+  await service.action({ type: 'create_file', path: 'moje.txt', content: 'a' });
+  assert.equal((await service.action({ type: 'edit_file', path: 'moje.txt', append: 'b' })).status, 'completed');
+  const log = await readFile(path.join(dir, 'data', 'audit.jsonl'), 'utf8');
+  assert.ok(log.includes(JSON.stringify(path.join(root, 'moje.txt')).slice(1, -1)));
+  const backups = path.join(dir, 'backups');
+  for (let i = 0; i < 53; i++) await executeFileAction(root, { type: 'edit_file', path: 'moje.txt', append: String(i) }, { backupDir: backups });
+  const { readdir } = await import('node:fs/promises');
+  assert.equal((await readdir(backups)).length, 50);
+});
+
 test('one message can run several steps in order; a failure stops the rest and is reported', async t => {
   const steps = [
     { type: 'create_directory', path: 'Šola' },
@@ -85,6 +109,7 @@ test('one message can run several steps in order; a failure stops the rest and i
   await assert.rejects(access(path.join(root, 'Šola', 'ne.txt')), { code: 'ENOENT' });
   const { validatePlan } = await import('../src/planner.js');
   assert.throws(() => validatePlan({ reply: '', actions: Array(6).fill({ type: 'open_app', app: 'Word' }) }), { status: 502 });
+  assert.equal(validatePlan({ reply: '', actions: [{ type: 'open_app', app: 'Calculator' }, { type: 'open_app', app: 'Calculator' }] }).actions.length, 1);
 });
 
 test('delete: always asks first, refuses non-empty folders, sends files to the Recycle Bin', async t => {

@@ -122,11 +122,15 @@ static class Setup
 {
     const string Product = "H.E.L.P.Y (Desktop Buddy)";
 
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool AttachConsole(int processId);
+
+    // True while the wizard shows the install; child-process progress lines then go to its status line.
+    static bool gui;
+
     [STAThread]
     static int Main(string[] args)
     {
-        Common.UseUtf8Console();
-        Console.Title = "H.E.L.P.Y - namestitev";
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
 
         // Not under AppData: Buddy locks AppData, so its workspace could not live there.
@@ -146,8 +150,17 @@ static class Setup
             else if (arg == "--remove-model") removeModel = true;
             else if (arg == "--force-node") forceNode = true;
             else if (arg == "--yes") ask = false;
-            else Common.Fail("Neznana možnost: " + arg);
         }
+        // Headless mode (--yes) prints to the console it was started from; the wizard needs none.
+        if (!ask) { AttachConsole(-1); Common.UseUtf8Console(); }
+        else
+        {
+            Application.EnableVisualStyles();
+            Common.OnFail = message => MessageBox.Show(message, "H.E.L.P.Y", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+        foreach (var arg in args)
+            if (arg.StartsWith("--") && !new[] { "--target", "--install", "--repair", "--modify", "--update", "--uninstall", "--online", "--offline", "--no-shortcuts", "--remove-model", "--force-node", "--yes" }.Contains(arg))
+                Common.Fail("Neznana možnost: " + arg);
         // The copy inside an install (double-clicked there) manages that install by default.
         var ownFolder = Path.GetDirectoryName(Path.GetFullPath(Assembly.GetExecutingAssembly().Location));
         if (!args.Contains("--target") && File.Exists(Path.Combine(ownFolder, @"Backend\.env"))) target = ownFolder;
@@ -165,7 +178,11 @@ static class Setup
             Shortcuts = shortcuts ?? (!installed || File.Exists(DesktopLink())),
             RemoveModel = removeModel
         };
-        if (!installed && choice.Mode != "install") Common.Fail("H.E.L.P.Y v " + target + " ni nameščen. Najprej ga namesti.");
+        if (!installed && choice.Mode != "install")
+        {
+            if (ask) { MessageBox.Show("H.E.L.P.Y v " + target + " ni nameščen. Najprej ga namesti.", "H.E.L.P.Y", MessageBoxButtons.OK, MessageBoxIcon.Information); return 1; }
+            Common.Fail("H.E.L.P.Y v " + target + " ni nameščen. Najprej ga namesti.");
+        }
         if (installed)
         {
             var versionFile = Path.Combine(target, "version.txt");
@@ -175,10 +192,17 @@ static class Setup
         }
         if (ask)
         {
-            Application.EnableVisualStyles();
-            if (!SetupDialog.Show(choice, installed, target)) return 1;
+            gui = true;
+            // Inside the wizard a failure ends the install thread and is shown on the last page.
+            Common.OnFail = message => { throw new Exception(message); };
+            return Wizard.Run(choice, installed, target, () => Execute(target, choice, forceNode));
         }
+        Execute(target, choice, forceNode);
+        return 0;
+    }
 
+    static void Execute(string target, Choice choice, bool forceNode)
+    {
         Console.WriteLine(Product + " - " + target);
         if (choice.Mode != "install") StopBuddy(target);
         if (choice.Mode == "uninstall") Uninstall(target, choice);
@@ -202,12 +226,6 @@ static class Setup
         }
         else Install(target, choice, forceNode);
 
-        if (ask)
-        {
-            Console.WriteLine("Pritisni Enter za izhod.");
-            Console.ReadLine();
-        }
-        return 0;
     }
 
     static void Install(string target, Choice choice, bool forceNode)
@@ -227,13 +245,8 @@ static class Setup
         // setup-local starts Ollama itself, with the GPU settings it picks for this computer.
 
         Console.WriteLine("[4/5] Pripravljam model in nastavitve (prvi prenos modela traja nekaj minut) ...");
-        var info = new ProcessStartInfo(node, "--env-file-if-exists=.env scripts/setup-local.js") { UseShellExecute = false, WorkingDirectory = Path.Combine(target, "Backend") };
-        info.EnvironmentVariables["BUDDY_ONLINE"] = choice.Online ? "1" : "0";
-        using (var process = Process.Start(info))
-        {
-            process.WaitForExit();
-            if (process.ExitCode != 0) Common.Fail("Priprava modela ni uspela. Preveri internet in ponovno zaženi namestitev.");
-        }
+        if (RunLogged(node, "--env-file-if-exists=.env scripts/setup-local.js", Path.Combine(target, "Backend"), "BUDDY_ONLINE", choice.Online ? "1" : "0") != 0)
+            Common.Fail("Priprava modela ni uspela. Preveri internet in ponovno zaženi namestitev.");
 
         TuneOllama(target);
         Console.WriteLine("[5/5] Bližnjice in vnos v Aplikacije ...");
@@ -265,7 +278,7 @@ static class Setup
             if (ollama != null && Regex.IsMatch(model, @"^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$"))
             {
                 Console.WriteLine("Odstranjujem model " + model + " ...");
-                Common.Run(ollama, "rm " + model, null);
+                RunLogged(ollama, "rm " + model, null, null, null);
             }
         }
         // User files in workspace stay; everything else of Buddy is removed. Ollama itself stays.
@@ -281,7 +294,11 @@ static class Setup
             }
             Delete(entry);
         }
-        if (!keepWorkspace) Directory.Delete(target, false);
+        if (!keepWorkspace)
+        {
+            try { Directory.Delete(target, false); }
+            catch (IOException) { Console.WriteLine("Mapa " + target + " ni prazna; preostanek izbriši ročno, ko zapreš programe, ki jo uporabljajo."); }
+        }
         Console.WriteLine();
         Console.WriteLine(keepWorkspace
             ? "Odstranjeno. Tvoje datoteke so ostale v " + workspace + "."
@@ -468,102 +485,45 @@ static class Setup
             if (Environment.GetEnvironmentVariable(pair[0], EnvironmentVariableTarget.User) == null) Environment.SetEnvironmentVariable(pair[0], pair[1], EnvironmentVariableTarget.User);
     }
 
+    // Runs a helper without a console window and passes its output on line by line ("\r" progress included).
+    static int RunLogged(string exe, string args, string workingDirectory, string envName, string envValue)
+    {
+        var info = new ProcessStartInfo(exe, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        if (workingDirectory != null) info.WorkingDirectory = workingDirectory;
+        if (envName != null) info.EnvironmentVariables[envName] = envValue;
+        using (var process = Process.Start(info))
+        {
+            var errors = new Thread(() => Pump(process.StandardError)) { IsBackground = true };
+            errors.Start();
+            Pump(process.StandardOutput);
+            errors.Join();
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+    }
+
+    static void Pump(StreamReader reader)
+    {
+        var line = new StringBuilder();
+        int next;
+        while ((next = reader.Read()) >= 0)
+        {
+            if (next != '\n' && next != '\r') { line.Append((char)next); continue; }
+            var text = line.ToString();
+            line.Clear();
+            // In the console only finished lines matter; the wizard shows progress in its status line.
+            if (text.Trim().Length == 0 || (!gui && text.Contains("%"))) continue;
+            lock (typeof(Setup)) Console.WriteLine(text);
+        }
+        if (line.Length > 0) lock (typeof(Setup)) Console.WriteLine(line.ToString());
+    }
+
     static void InstallOllama()
     {
         var winget = Common.FindOnPath("winget.exe");
         if (winget == null) Common.Fail("Ollama ni nameščena in winget ni na voljo. Namesti jo z https://ollama.com/download in ponovno zaženi namestitev.");
         Console.WriteLine("      Nameščam Ollama prek winget ...");
-        Common.Run(winget, "install --id Ollama.Ollama --exact --scope user --silent --accept-package-agreements --accept-source-agreements", null);
+        RunLogged(winget, "install --id Ollama.Ollama --exact --scope user --silent --accept-package-agreements --accept-source-agreements", null, null, null);
         if (Common.FindOllama() == null) Common.Fail("Namestitev Ollama ni uspela. Namesti jo z https://ollama.com/download in ponovno zaženi namestitev.");
-    }
-}
-
-static class SetupDialog
-{
-    // Returns false when the user cancels.
-    public static bool Show(Choice choice, bool installed, string target)
-    {
-        var form = new Form
-        {
-            Text = "H.E.L.P.Y - namestitev", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterScreen, ClientSize = new Size(500, installed ? 390 : 330), Font = new Font("Segoe UI", 10f),
-            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath)
-        };
-        int y = 16;
-        Func<string, int, Label> label = (text, height) =>
-        {
-            var item = new Label { Text = text, Left = 16, Top = y, Width = 468, Height = height };
-            form.Controls.Add(item);
-            y += height + 4;
-            return item;
-        };
-        label(installed ? "H.E.L.P.Y je že nameščen v " + target + ". Kaj želiš narediti?" : "Namestitev v " + target + ". Prenese Node.js 24 in Ollamo (če manjkata) ter model, izbran po zmogljivosti računalnika (do ~5,2 GB).", 44);
-
-        RadioButton update = null, repair = null, modify = null, remove = null;
-        if (installed)
-        {
-            bool newer = choice.Latest != null && !string.Equals(choice.Latest.Sha, choice.InstalledVersion, StringComparison.OrdinalIgnoreCase);
-            // A found update is the suggested action unless the caller asked for something else.
-            if (newer && choice.Mode == "repair") choice.Mode = "update";
-            update = new RadioButton { Text = "Posodobi z GitHuba", Left = 16, Top = y, Width = 468, Checked = choice.Mode == "update", Enabled = newer };
-            form.Controls.Add(update);
-            y += 26;
-            var status = label(choice.Latest == null
-                ? (choice.LatestError ?? "Posodobitev ni bilo mogoče preveriti.")
-                : newer
-                    ? "Na voljo je nova različica " + choice.Latest.Sha.Substring(0, 7) + " (" + choice.Latest.Date + "): " + choice.Latest.Message
-                    : "Imaš najnovejšo različico (" + choice.Latest.Sha.Substring(0, 7) + ").", 40);
-            status.Left = 36;
-            status.Width = 448;
-            status.ForeColor = newer ? Color.DarkGreen : Color.DimGray;
-            repair = new RadioButton { Text = "Popravi namestitev (datoteke, Node.js, Ollama, model)", Left = 16, Top = y, Width = 468, Checked = choice.Mode == "repair" };
-            modify = new RadioButton { Text = "Spremeni (spletni dostop, bližnjice)", Left = 16, Top = y + 26, Width = 468, Checked = choice.Mode == "modify" };
-            remove = new RadioButton { Text = "Odstrani H.E.L.P.Y", Left = 16, Top = y + 52, Width = 468, Checked = choice.Mode == "uninstall" };
-            form.Controls.AddRange(new Control[] { repair, modify, remove });
-            y += 86;
-        }
-        var online = new CheckBox { Text = "Spletna različica: vreme in povzetki z Wikipedije", Left = 16, Top = y, Width = 468, Checked = choice.Online };
-        form.Controls.Add(online);
-        y += 28;
-        var privacy = label("Ko je vklopljeno, se ime kraja ali iskani pojem pošlje storitvama Open-Meteo in sl.wikipedia.org. Pogovor in tvoje datoteke ostanejo na računalniku. Brez kljukice deluje H.E.L.P.Y povsem brez interneta.", 64);
-        privacy.ForeColor = Color.DimGray;
-        var links = new CheckBox { Text = "Bližnjici na namizju in v meniju Start", Left = 16, Top = y, Width = 468, Checked = choice.Shortcuts };
-        form.Controls.Add(links);
-        y += 28;
-        CheckBox model = null;
-        if (installed)
-        {
-            model = new CheckBox { Text = "Pri odstranitvi izbriši tudi jezikovni model (sprosti do ~5,2 GB)", Left = 16, Top = y, Width = 468, Checked = choice.RemoveModel };
-            form.Controls.Add(model);
-            y += 30;
-        }
-        var ok = new Button { Text = installed ? "Nadaljuj" : "Namesti", Left = 290, Top = y + 10, Width = 95, Height = 32, DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "Prekliči", Left = 390, Top = y + 10, Width = 95, Height = 32, DialogResult = DialogResult.Cancel };
-        form.Controls.AddRange(new Control[] { ok, cancel });
-        form.AcceptButton = ok;
-        form.CancelButton = cancel;
-        form.ClientSize = new Size(500, y + 56);
-
-        if (installed)
-        {
-            EventHandler sync = (s, e) =>
-            {
-                online.Enabled = links.Enabled = modify.Checked || repair.Checked;
-                model.Enabled = remove.Checked;
-                ok.Text = remove.Checked ? "Odstrani" : update.Checked ? "Posodobi" : "Nadaljuj";
-            };
-            update.CheckedChanged += sync;
-            repair.CheckedChanged += sync;
-            modify.CheckedChanged += sync;
-            remove.CheckedChanged += sync;
-            sync(null, EventArgs.Empty);
-        }
-        if (form.ShowDialog() != DialogResult.OK) return false;
-        if (installed) choice.Mode = remove.Checked ? "uninstall" : modify.Checked ? "modify" : update.Checked ? "update" : "repair";
-        choice.Online = online.Checked;
-        choice.Shortcuts = links.Checked;
-        choice.RemoveModel = model != null && model.Checked;
-        if (choice.Mode == "uninstall" && MessageBox.Show("Odstranim H.E.L.P.Y iz " + target + "? Datoteke v mapi workspace ostanejo.", "H.E.L.P.Y", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return false;
-        return true;
     }
 }

@@ -213,15 +213,15 @@ class CharacterForm : Form
     // Every delete is confirmed here; "No" is the default button.
     async Task ConfirmDelete(List<string> deletes)
     {
-        var text = "H.E.L.P.Y bo v Koš premaknil:\n\n" + string.Join("\n", deletes.Take(10)) + (deletes.Count > 10 ? "\n…" : "")
-            + "\n\nDatoteke lahko obnoviš iz Koša, dokler ga ne izprazniš."
-            + "\n\nZ izbiro »Da« potrjuješ, da brisanje izvajaš na lastno odgovornost. Razvijalci H.E.L.P.Y ne odgovarjajo za izgubljene ali poškodovane podatke.";
-        var answer = MessageBox.Show(chat.Visible ? (IWin32Window)chat : this, text, "Potrdi brisanje", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        var text = "H.E.L.P.Y želi spremeniti tvoje datoteke:\n\n" + string.Join("\n", deletes.Take(10)) + (deletes.Count > 10 ? "\n…" : "")
+            + "\n\nIzbrisane datoteke lahko obnoviš iz Koša, spremenjene iz mape data\\backups."
+            + "\n\nZ izbiro »Da« potrjuješ, da spremembe izvajaš na lastno odgovornost. Razvijalci H.E.L.P.Y ne odgovarjajo za izgubljene ali poškodovane podatke.";
+        var answer = MessageBox.Show(chat.Visible ? (IWin32Window)chat : this, text, "Potrdi spremembo", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (answer == DialogResult.Yes) { Send("da"); return; }
         try
         {
             await Task.Run(() => Post("/chat/cancel", new Dictionary<string, object> { { "conversationId", conversation } }));
-            chat.Append("H.E.L.P.Y", "Brisanje preklicano. Ničesar nisem izbrisal.");
+            chat.Append("H.E.L.P.Y", "Preklicano. Ničesar nisem spremenil.");
         }
         catch (Exception error) { chat.Append("H.E.L.P.Y", error.Message); }
     }
@@ -235,9 +235,9 @@ class CharacterForm : Form
         {
             var action = item as Dictionary<string, object>;
             object type, status, location;
-            if (action != null && action.TryGetValue("type", out type) && Convert.ToString(type) == "delete"
-                && action.TryGetValue("status", out status) && Convert.ToString(status) == "planned" && action.TryGetValue("location", out location))
-                found.Add(Convert.ToString(location));
+            if (action == null || !action.TryGetValue("type", out type) || !action.TryGetValue("status", out status) || Convert.ToString(status) != "planned" || !action.TryGetValue("location", out location)) continue;
+            if (Convert.ToString(type) == "delete") found.Add("V Koš: " + Convert.ToString(location));
+            else if (Convert.ToString(type) == "edit_file") found.Add("Sprememba (prejšnja različica se shrani): " + Convert.ToString(location));
         }
         return found;
     }

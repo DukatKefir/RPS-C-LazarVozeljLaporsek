@@ -30,7 +30,7 @@ if not "%TARCODE%"=="0" goto :fail
 
 "%TAR%" -t -f "%BUILD%\payload.zip" | findstr /r /i "Backend/\.env$ Backend/data/ Backend/workspace/ node_modules/" && (echo NAPAKA: paket vsebuje zasebne datoteke. & goto :fail)
 
-"%CSC%" /nologo /target:exe /win32icon:"%NEJC%\Assets\helpy.ico" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /out:"%HERE%DesktopBuddySetup.exe" /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /resource:"%BUILD%\payload.zip",payload.zip "%HERE%src\Common.cs" "%HERE%src\Setup.cs" || goto :fail
+"%CSC%" /nologo /target:winexe /win32icon:"%NEJC%\Assets\helpy.ico" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /out:"%HERE%DesktopBuddySetup.exe" /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /resource:"%BUILD%\payload.zip",payload.zip "%HERE%src\Common.cs" "%HERE%src\Setup.cs" "%HERE%src\Wizard.cs" || goto :fail
 
 rmdir /s /q "%BUILD%"
 echo Zgrajeno: %NEJC%\Start\Buddy.exe in %HERE%DesktopBuddySetup.exe

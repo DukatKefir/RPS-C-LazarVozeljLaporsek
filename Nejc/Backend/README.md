@@ -182,6 +182,7 @@ Glavni Electron proces hrani žeton in kliče backend, renderer pa dobi omejene 
 - [Odjemalec za glavni proces](examples/backend-client.js)
 - [Tehnični načrt](../Porocila/Tehnicni_nacrt.docx)
 - [Poročilo o backendu](../Porocila/Porocilo_Buddy_backend.docx)
+- Tedenska poročila: [1](../Porocila/Teden_1_Tehnicni_nacrt.docx), [2](../Porocila/Teden_2_ER_diagram_in_prijava.docx), [3](../Porocila/Teden_3_Baza_in_prva_funkcionalnost.docx), [4](../Porocila/Teden_4_Kljucne_funkcionalnosti.docx), [5](../Porocila/Teden_5_Uporabnisko_testiranje.docx), [6](../Porocila/Teden_6_Izboljsave_po_testiranju.docx) in [ER diagram](../Porocila/ER_diagram.png)
 - [Skupni GitHub repozitorij](https://github.com/DukatKefir/RPS-C-LazarVozeljLaporsek)
 
 Mapa `src/` vsebuje API, planer, lokalnega AI ponudnika in izvajalnike opravil. `scripts/` vsebuje pripravo lokalnega modela, diagnostiko in terminalski pogovor. Dnevnik `data/audit.jsonl` hrani čas, identifikator, tip in stanje opravila, brez besedila pogovorov ali vsebine datotek.
